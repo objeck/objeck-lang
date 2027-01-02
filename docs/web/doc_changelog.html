@@ -63,6 +63,12 @@
     <p class="page-lead">All notable changes to Objeck will be documented in this file.</p>
 
     <h2 id="unreleased">[Unreleased]</h2>
+    <h3 id="added">Added</h3>
+    <ul>
+     <li><strong>One Gemini vector for several parts.</strong> <code>AiEmbedRequest-&gt;AddCombined(parts)</code> makes one input of an image and its caption, say, which <code>gemini-embedding-2</code> embeds as one vector. <code>IsCombined(index)</code> tells such an input apart.</li>
+     <li><strong>Embedding task types:</strong> <code>SEMANTIC_SIMILARITY</code>, <code>CLASSIFICATION</code>, <code>CLUSTERING</code>, <code>QUESTION_ANSWERING</code>, <code>FACT_VERIFICATION</code> and <code>CODE_QUERY</code>, beside <code>QUERY</code> and <code>DOCUMENT</code>. An embedder without them refuses them.</li>
+     <li><strong>OpenAI's image generation, shell and patch tools:</strong> <code>AiHostedTool-&gt;ImageGeneration()</code>, <code>Shell()</code> and <code>ApplyPatch()</code>, on <code>OpenAIModel</code>. The library runs no command and changes no file: <code>AiShellCall-&gt;Pending(reply)</code> and <code>AiPatchCall-&gt;Pending(reply)</code> hand the program what the model asks, and each answers with the item to add to the conversation. An image that failed to be generated is a tool result that says so.</li>
+    </ul>
     <h3 id="changed">Changed</h3>
     <ul>
      <li><strong>A lambda written without types, passed to a generic class's method, takes the type argument, not the bound.</strong> On a <code>Shelf&lt;Dog&gt;</code> of <code>Shelf&lt;T : Animal&gt;</code>, <code>\(d) =&gt; d-&gt;Barks()</code> was "Undefined function/method call".</li>
@@ -407,7 +413,7 @@ next <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<
      <li><strong><code>AgentTools-&gt;ReadFile</code> does not follow a symbolic link out of its directory,</strong> and refuses a file over 4 MiB instead of reading it whole to return 64,000 characters. A provider key file larger than 64 KiB is not read.</li>
      <li><strong>A Gemini delete trusts the certificate set with <code>EndPoint-&gt;SetCertificate</code></strong>, as the other calls do. <code>HttpsClient</code> gains <code>Delete(url, content_type, pem)</code>, and <code>QuickDelete</code> with a certificate now uses it.</li>
     </ul>
-    <h3 id="added">Added</h3>
+    <h3 id="added-1">Added</h3>
     <ul>
      <li><strong><code>System.ML.Cnn</code> has a <code>PYTORCH</code> initializer</strong>: <code>model-&gt;SetInitializer(Initializer-&gt;PYTORCH)</code>, called before <code>Compile</code>, starts convolution and dense layers as PyTorch does by default: weights and biases uniform within <code>1 / sqrt(fan_in)</code>. <code>GLOROT</code> stays the default and <code>KAIMING</code> is unchanged; both still start biases at zero. Test: <code>ml_cnn_init</code>.</li>
      <li><strong><code>API.Onnx.Session-&gt;GetError()</code>,</strong> and a local model that fails to open gives ONNX Runtime's reason.</li>
@@ -881,7 +887,7 @@ next <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<
      <li>The Ollama library's <code>GetRetryAfter</code> gives whole seconds and drops a fraction: a <code>Retry-After</code> of 0.9 reads as 0.</li>
     </ul>
     <h2 id="v2026120---2026-12-06">[v2026.12.0] - 2026-12-06</h2>
-    <h3 id="added-1">Added</h3>
+    <h3 id="added-2">Added</h3>
     <ul>
      <li><strong><code>System.ML.SparseMatrix</code>, a native CSR matrix</strong> (<code>ml_sparse.obs</code> in <code>ml.obl</code>, kernels in <code>core/lib/matrix/sparse.h</code>): float64 values, int32 column indices, built from triplets, CSR arrays, a dense matrix or row dictionaries; <code>Slice</code>, <code>Transpose</code>, <code>NormalizeRows</code>, <code>ScaleColumns</code>, sparse x dense (<code>Multiply</code>, <code>TransposeMultiply</code>, <code>MultiplyLeft</code>), sparse x vector, column and row sums, <code>ToDense</code>. Multi-threaded and repeatable bit for bit. It is a handle: call <code>Close()</code>. Bad input answers <code>Nil</code> / <code>false</code> / <code>-1</code> and <code>SparseMatrix-&gt;GetLastError()</code> says why; it never ends the program. Test: <code>ml_sparse_matrix</code>.</li>
      <li><strong><code>LogisticRegression-&gt;Fit(SparseMatrix, ...)</code></strong> with an L-BFGS solver (the default for sparse input; <code>SetSolver</code> selects the dense loop's gradient descent, <code>SetTolerance</code>, <code>GetIterations</code>, <code>IsConverged</code>) and <code>Predict</code> / <code>PredictClass</code> / <code>Score</code> on a <code>SparseMatrix</code>. On the Chapter 6 fake-news data (1,425 train articles, 9,213 to 61,915 TF-IDF features) a fit takes 0.012 to 0.027 s, where the dense gradient descent took 89 to 652 s; the accuracy is scikit-learn's to one test article. Test: <code>ml_sparse_logistic</code>.</li>
@@ -1286,7 +1292,7 @@ j <span class="t-op">:=</span> <span class="t-num">0</span>;
      <li><strong>macOS: a program that listens on the wildcard with port 0 can be handed a port another program holds on 127.0.0.1.</strong> This is kernel behavior: a probe of 100,000 binds on one Mac got 6 such ports, and the stray byte that failed <code>socket_line_cr_select</code> once in 600 runs was a TLS alert from the other program. The line-end tests now listen on 127.0.0.1; a program that needs a free port should bind the address it will use.</li>
      <li><strong>Windows: a loopback close can be lost on some machines.</strong> A connection's close (its FIN) was not delivered on one development PC while it was unstable; <code>tools/cicd/loopback_connect_probe.ps1</code> tells whether a machine does it. It was not reproduced on the other Windows machines the release was tested on.</li>
     </ul>
-    <h3 id="added-2">Added</h3>
+    <h3 id="added-3">Added</h3>
     <ul>
      <li><strong>Method references without ceremony</strong>: <code>Class-&gt;Function</code> where a <code>FuncRef</code>, <code>Func2Ref</code>, <code>Func3Ref</code> or <code>Func4Ref</code> is expected (a call argument, a declaration or assignment target, a <code>return</code>, a collection element) is read as the full <code>Func2Ref-&gt;New(Class-&gt;Function(T) ~ R)&lt;T, R&gt;</code>; the signature comes from the function, and the compiled program is byte-identical to the long form. An overloaded name, a function over <code>Int</code> or an array, and an instance method are errors that say what to write. Test: <code>method_ref_sugar</code>, <code>bad_method_ref_*</code>.</li>
      <li><strong>Lambdas may read and write <code>@fields</code> and name <code>@self</code></strong>: a lambda directly in an instance method captures the instance it was created in, so <code>\() =&gt; { @count += 1; return IntRef-&gt;New(@count); }</code> works and <code>@self-&gt;Bump()</code> calls an instance method. A field is read and written through the instance (a write is a write to the field, not to a copy), the lambda keeps the instance alive, and Int, Float, Bool, object and array fields all work in the interpreter and the JIT. A bare <code>Bump()</code> in a lambda is still an error, now with a hint to write <code>@self-&gt;Bump(..)</code>; a lambda inside a lambda, or in a function, still cannot use fields. Test: <code>lambda_self_fields</code>, <code>bad_lambda_field_*</code>.</li>
@@ -1460,7 +1466,7 @@ j <span class="t-op">:=</span> <span class="t-num">0</span>;
      <li><strong><code>Stack</code> crashed near 500,000 entries and reported a stale <code>Size()</code> after <code>Empty()</code></strong>: it is now array-backed.</li>
      <li><strong>A <code>Nil</code> key or value lookup in the collections ended the program</strong>: it now reports not-found.</li>
     </ul>
-    <h3 id="added-3">Added</h3>
+    <h3 id="added-4">Added</h3>
     <ul>
      <li><strong>Nine collection types</strong> in <code>gen_collect</code>: <code>Deque</code> (ring buffer, O(1) at both ends), <code>MultiSet</code>, <code>UnionFind</code>, <code>Trie</code>, <code>OrderedHash</code>, <code>BiMap</code>, <code>PriorityMap</code> (an indexed priority queue with decrease-key), <code>FenwickTree</code> (prefix and range sums) and <code>BloomFilter</code>. <code>Vector</code> and <code>CompareVector</code> gain <code>Insert</code>, <code>Slice</code> and <code>AddAll</code>, and <code>CompareVector</code> gains <code>Swap</code>.</li>
      <li><strong><code>VectorIndex-&gt;SetThreads(n)</code> and <code>GetThreads()</code></strong> (see Performance).</li>
@@ -1482,7 +1488,7 @@ j <span class="t-op">:=</span> <span class="t-num">0</span>;
      <li><strong>A long linked chain of objects crashed the VM</strong>: a <code>List</code>, <code>Queue</code>, <code>CompareList</code> or linked <code>Stack</code> of about 500,000 or more nodes exited with code 127, with and without the JIT, because marking recursed once per node and overflowed the collector thread's native stack. Marking now moves objects onto a per-thread work stack once it is 256 levels deep (minor and major collections, every root thread, no new stop-the-world entry point); a 2-million-node chain passes, and <code>binarytrees</code> is unchanged (4.8 to 5.9 s before and after). Regression test: <code>gc_deep_chain</code></li>
      <li><strong>OpenAI output cap was sent under the wrong name</strong>: <code>Response-&gt;Respond(...)</code> wrote <code>max_tokens</code> to the Responses endpoint, whose field is <code>max_output_tokens</code>, so the cap was never applied. <code>Completion-&gt;Complete(...)</code> now sends <code>max_completion_tokens</code> (<code>max_tokens</code> is deprecated for Chat Completions and rejected by reasoning models). New offline request builders <code>Response-&gt;BuildRespondRequest</code> and <code>Completion-&gt;BuildCompleteRequest</code>; test <code>openai_request_test.obs</code></li>
     </ul>
-    <h3 id="added-4">Added</h3>
+    <h3 id="added-5">Added</h3>
     <ul>
      <li><strong><code>ResultTable</code> number formats</strong> (<code>System.ML.Lab</code>): per-column <code>"sci"</code> (1.23e-05), <code>"p"</code> (<code>&lt;0.0001</code> for a tiny p-value) and <code>"int"</code> (a count as <code>176</code>) beside the default fixed decimals, with <code>AddIntegerColumn</code>, <code>AddPValueColumn</code>, <code>AddScientificColumn</code>, <code>GetColumnPrecision</code>, <code>GetColumnFormat</code> and <code>FormatValue</code>. Existing tables render byte for byte as before; <code>ToCsv</code> writes a tiny value of a <code>"sci"</code>/<code>"p"</code> column in exponent form so it is not rounded to 0. Test <code>ml_lab_result_table_formats.obs</code></li>
      <li><strong><code>System.ML.Report</code> for a study whose results arrive over time</strong>: <code>ResultTables-&gt;FromCsv</code> (a safe loader: <code>Nil</code> plus <code>GetError()</code> where <code>ResultTable-&gt;FromCsv</code> raises), <code>CsvToCells</code> and <code>CsvColumnKinds</code> for any CSV, <code>Report-&gt;AddCsvTable</code>, <code>AddPlaceholderTable</code> (cells read <code>not run yet</code>), <code>AddFigureSlot</code>, <code>AddRunStatus</code> (expected files, present or not), and <code>AddResultTableChart</code> with a chart title and rows to leave out. The four-argument chart call is unchanged. <code>CsvTable</code>'s doc now says its header is row 0. Test <code>ml_report_csv_manifest.obs</code></li>
@@ -2833,7 +2839,7 @@ j <span class="t-op">:=</span> <span class="t-num">0</span>;
      <li>Crypto: Fixed AES-256 CBC padding and key derivation</li>
     </ul>
     <h2 id="v202570---2025-07-01-">[v2025.7.0] - 2025-07-01 ✅</h2>
-    <h3 id="added-5">Added</h3>
+    <h3 id="added-6">Added</h3>
     <ul>
      <li><code>Hash-&gt;Dict(..)</code> method to collections</li>
      <li><code>Map-&gt;Dict(..)</code> method to collections</li>

@@ -176,6 +176,9 @@
 		"API.AI.AiEmbedRequest": {
 			"description": "What one call asks an embedding model: the texts (or images, audio and documents) to turn into vectors, and how",
 			"functions": {
+				"AddCombined": {
+					"descriptions": ["**Adds several parts that get one vector together, such as an image with its caption. It needs a model that supports \"combined_input\" (GeminiEmbedder with gemini-embedding-2). In GetInputs() it is one input, an empty text whose GetParts() are the parts given: see IsCombined**\n\n```method : public : AddCombined(parts:Vector&lt;AiPart&gt;) ~ AiEmbedRequest```\n\n\n\nparts: Vector&lt;AiPart&gt;\n\nreturn: AiEmbedRequest"]
+				},
 				"AddInput": {
 					"descriptions": ["**Adds an input of another kind, which needs a model that supports \"media_input\"**\n\n```method : public : AddInput(input:AiPart) ~ AiEmbedRequest```\n\n\n\ninput: AiPart\n\nreturn: AiEmbedRequest"]
 				},
@@ -191,8 +194,14 @@
 				"GetTask": {
 					"descriptions": ["**Gets what the vectors are for**\n\n```method : public : GetTask() ~ AiEmbedRequest-&gt;Task```\n\n\n\nreturn: AiEmbedRequest-&gt;Task"]
 				},
+				"GetTaskName": {
+					"descriptions": ["**Gets the task's name**\n\n```method : public : GetTaskName() ~ String```\n\n\n\nreturn: String"]
+				},
 				"HasTruncate": {
 					"descriptions": ["**Says whether SetTruncate was called**\n\n```method : public : HasTruncate() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsCombined": {
+					"descriptions": ["**Says whether an input was added with AddCombined**\n\n```method : public : IsCombined(index:Int) ~ Bool```\n\n\n\nindex: Int\n\nreturn: Bool"]
 				},
 				"IsTruncate": {
 					"descriptions": ["**Gets what SetTruncate was given**\n\n```method : public : IsTruncate() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -207,7 +216,7 @@
 					"descriptions": ["**Asks for shorter vectors, which needs a model that supports \"dimensions\"**\n\n```method : public : SetDimensions(dimensions:Int) ~ AiEmbedRequest```\n\n\n\ndimensions: Int\n\nreturn: AiEmbedRequest"]
 				},
 				"SetTask": {
-					"descriptions": ["**Says whether the inputs are documents to be found or queries, which needs a model that supports \"task\"**\n\n```method : public : SetTask(task:AiEmbedRequest-&gt;Task) ~ AiEmbedRequest```\n\n\n\ntask: AiEmbedRequest-&gt;Task\n\nreturn: AiEmbedRequest"]
+					"descriptions": ["**Says what the vectors are for, which needs a model that supports \"task\". The tasks other than DOCUMENT and QUERY need a model that supports \"task_types\" as well (GeminiEmbedder)**\n\n```method : public : SetTask(task:AiEmbedRequest-&gt;Task) ~ AiEmbedRequest```\n\n\n\ntask: AiEmbedRequest-&gt;Task\n\nreturn: AiEmbedRequest"]
 				},
 				"SetTruncate": {
 					"descriptions": ["**Says whether an input that is too long is cut or refused, which needs a model that supports \"truncate\"**\n\n```method : public : SetTruncate(truncate:Bool) ~ AiEmbedRequest```\n\n\n\ntruncate: Bool\n\nreturn: AiEmbedRequest"]
@@ -248,7 +257,7 @@
 					"descriptions": ["**Records the calls that follow in a log, or replays them from it, as AiModel->SetLog does**\n\n```method : public : SetLog(log:AiLog) ~ AiEmbedder```\n\n\n\nlog: AiLog\n\nreturn: AiEmbedder"]
 				},
 				"Supports": {
-					"descriptions": ["**Says whether the model takes a thing that only some do: dimensions, task, title, truncate or media_input. A call that asks for one it does not take fails with kind UNSUPPORTED. What a model takes is what its constructor named: none of them unless it did.**\n\n```method : public : Supports(field:String) ~ Bool```\n\n\n\nfield: String\n\nreturn: Bool"]
+					"descriptions": ["**Says whether the model takes a thing that only some do: dimensions, task, task_types (a task other than DOCUMENT and QUERY), title, truncate, media_input or combined_input. A call that asks for one it does not take fails with kind UNSUPPORTED. What a model takes is what its constructor named: none of them unless it did.**\n\n```method : public : Supports(field:String) ~ Bool```\n\n\n\nfield: String\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -368,10 +377,13 @@
 			}
 		},
 		"API.AI.AiHostedTool": {
-			"description": "A tool the provider runs itself: web search, fetching the addresses of a prompt, code execution, file search, computer use, maps, or a remote MCP server. A request offers them beside the program's own tools (AiRequest->AddHostedTool). They are sent only by a model that supports \"hosted_tools\".",
+			"description": "A tool the provider runs itself or defines the calls of: web search, fetching the addresses of a prompt, code execution, file search, computer use, maps, a remote MCP server, image generation, a shell and file patches. A request offers them beside the program's own tools (AiRequest->AddHostedTool). They are sent only by a model that supports \"hosted_tools\". Image generation, the shell and patches are OpenAIModel's alone (the Responses API): another model fails such a request and sends nothing.\n\nA shell and a patch tool run nothing by themselves, and neither does this library: the model asks, and the program decides what to do (AiShellCall, AiPatchCall).",
 			"functions": {
 				"AddHeader": {
 					"descriptions": ["**Adds a header the provider sends to an MCP server. A log holds its name and a salted hash of its value. A value whose name says it holds a credential is also taken out of the reply, the errors and the record of each call that sends the tool, and of no other call. One of 8 characters or more under a name of your own is only guessed to be one: it is taken out of the errors, the kept bodies and the log, and never out of the reply's text, pieces, raw form or tool arguments. Redactor->Add hides a value from logs and errors everywhere. A request with a header under any name but Accept, Accept-Encoding, Accept-Language, Cache-Control, Content-Type, User-Agent and Idempotency-Key goes over plain http to this machine only, unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiHostedTool```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiHostedTool"]
+				},
+				"ApplyPatch": {
+					"descriptions": ["**Changing files by patches (OpenAIModel). The model asks for one change to one file in each call and nothing is changed: read them with AiPatchCall->Pending(reply), decide, and answer each call with AiConversation->AddItem**\n\n```function : ApplyPatch() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
 				},
 				"CodeExecution": {
 					"descriptions": ["**Running code on the provider's machines**\n\n```function : CodeExecution() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
@@ -412,6 +424,9 @@
 				"GetWidth": {
 					"descriptions": ["**Gets the width of the screen for computer use**\n\n```method : public : GetWidth() ~ Int```\n\n\n\nreturn: Int"]
 				},
+				"ImageGeneration": {
+					"descriptions": ["**Making and editing images (OpenAIModel). An image arrives as an image part of the reply, after the hosted call named \"image_generation_call\" whose arguments hold the item, its revised_prompt among them; nothing has to be answered. One that failed is a tool result with IsError() true. Choose the model, size, quality, background and output_format with Set**\n\n```function : ImageGeneration() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
+				},
 				"Maps": {
 					"descriptions": ["**Looking places up on maps**\n\n```function : Maps() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
 				},
@@ -426,6 +441,9 @@
 				},
 				"SetAuthorization": {
 					"descriptions": ["**Gives an MCP server its token. It is a credential: it is masked wherever it is written, and a log holds a salted hash of it only.**\n\n```method : public : SetAuthorization(token:String) ~ AiHostedTool```\n\n\n\ntoken: String\n\nreturn: AiHostedTool"]
+				},
+				"Shell": {
+					"descriptions": ["**A shell on the program's own machine (OpenAIModel). The model asks for commands and nothing runs them: read what it asks with AiShellCall->Pending(reply), decide, and answer each call with AiConversation->AddItem. Set(\"environment\", ...) asks for a container of OpenAI's instead, whose commands OpenAI runs and answers itself**\n\n```function : Shell() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
 				},
 				"UrlContext": {
 					"descriptions": ["**Reading the pages the prompt names**\n\n```function : UrlContext() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
@@ -821,6 +839,32 @@
 				}
 			}
 		},
+		"API.AI.AiPatchCall": {
+			"description": "A call of the patch tool (AiHostedTool->ApplyPatch) that waits for the program: one change to one file. Nothing has changed. The path and the patch are the model's own words: check that the path is one the model may touch (no \"..\", not an absolute path of the model's choosing) before acting on it. The patch is in OpenAI's V4A diff form, which the program applies.",
+			"functions": {
+				"Applied": {
+					"descriptions": ["**The answer for a change that was made, to hand to AiConversation->AddItem**\n\n```method : public : Applied(message:String) ~ JsonElement```\n\n\n\nmessage: String\n\nreturn: JsonElement"]
+				},
+				"Failed": {
+					"descriptions": ["**The answer for a change that was not made, refused or failed, to hand to AiConversation->AddItem**\n\n```method : public : Failed(message:String) ~ JsonElement```\n\n\n\nmessage: String\n\nreturn: JsonElement"]
+				},
+				"GetCallId": {
+					"descriptions": ["**Gets the id the answer is given under**\n\n```method : public : GetCallId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetDiff": {
+					"descriptions": ["**Gets the patch**\n\n```method : public : GetDiff() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetOperation": {
+					"descriptions": ["**Gets what is to be done to the file**\n\n```method : public : GetOperation() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetPath": {
+					"descriptions": ["**Gets the file**\n\n```method : public : GetPath() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Pending": {
+					"descriptions": ["**The patch calls of a reply that the program is to answer, in order. There are none for a reply that failed, was cut short or filtered, or is still running in the background. A call without a call id, a known operation, a path and, unless it deletes, a diff is not among them (it stays in the reply as a hosted call part)**\n\n```function : Pending(reply:AiReply) ~ Vector&lt;AiPatchCall&gt;```\n\n\n\nreply: AiReply\n\nreturn: Vector&lt;AiPatchCall&gt;"]
+				}
+			}
+		},
 		"API.AI.AiReply": {
 			"description": "What a model sent back: text, tool calls (or, in order and with what else there is, GetParts), and why it stopped; or, for a call that failed, why (IsOk, GetError, GetKind and the rest of AiStatus). An answer the provider withheld (a refusal, a content filter) is a failure of kind REFUSED whose stop reason is \"filtered\"; what text came with it can still be read.",
 			"functions": {
@@ -1155,6 +1199,38 @@
 				},
 				"SetNoSpeechProbability": {
 					"descriptions": ["**Says how likely it is that nothing was said here**\n\n```method : public : SetNoSpeechProbability(probability:Float) ~ Nil```\n\n\n\nprobability: Float\n\nreturn: Nil"]
+				}
+			}
+		},
+		"API.AI.AiShellCall": {
+			"description": "A call of the shell tool (AiHostedTool->Shell) that waits for the program. Nothing has run: the program looks at the commands, runs those it chooses to, if any, and says how each went. The commands are the model's own words, so treat them as untrusted input.",
+			"functions": {
+				"AddOutput": {
+					"descriptions": ["**Says how the next command went, one call for each command in their order**\n\n```method : public : AddOutput(stdout:String, stderr:String, exit_code:Int) ~ AiShellCall```\n\n\n\nstdout: String\n\nstderr: String\n\nexit_code: Int\n\nreturn: AiShellCall"]
+				},
+				"AddTimeout": {
+					"descriptions": ["**Says the next command ran out of time**\n\n```method : public : AddTimeout(stdout:String, stderr:String) ~ AiShellCall```\n\n\n\nstdout: String\n\nstderr: String\n\nreturn: AiShellCall"]
+				},
+				"Decline": {
+					"descriptions": ["**The answer for a program that runs none of the commands: each ends with code 1 and the reason as its error output**\n\n```method : public : Decline(reason:String) ~ JsonElement```\n\n\n\nreason: String\n\nreturn: JsonElement"]
+				},
+				"GetCallId": {
+					"descriptions": ["**Gets the id the answer is given under**\n\n```method : public : GetCallId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetCommands": {
+					"descriptions": ["**Gets the commands the model asks for, in order**\n\n```method : public : GetCommands() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetMaxOutputLength": {
+					"descriptions": ["**Gets how much output the model asks for**\n\n```method : public : GetMaxOutputLength() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetTimeoutMs": {
+					"descriptions": ["**Gets how long the model asks the commands be given**\n\n```method : public : GetTimeoutMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Pending": {
+					"descriptions": ["**The shell calls of a reply that the program is to answer, in order. There are none for a reply that failed, was cut short or filtered, or is still running in the background. A call that OpenAI ran in a container of its own is not among them, nor is one without a call id and a list of commands that are all texts (it stays in the reply as a hosted call part)**\n\n```function : Pending(reply:AiReply) ~ Vector&lt;AiShellCall&gt;```\n\n\n\nreply: AiReply\n\nreturn: Vector&lt;AiShellCall&gt;"]
+				},
+				"ToOutput": {
+					"descriptions": ["**The answer to hand to AiConversation->AddItem**\n\n```method : public : ToOutput() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				}
 			}
 		},
@@ -1666,7 +1742,7 @@
 			}
 		},
 		"API.AI.GeminiEmbedder": {
-			"description": "The Gemini embeddings API (batchEmbedContents). It takes texts, images, audio and documents given as their bytes, a file already uploaded (AiPart->FileRef), \"dimensions\", \"task\" and, for a document, \"title\": a title goes with the DOCUMENT task only. gemini-embedding-2 has no task field, so for it the task and title are written into the text in Google's form, and an input that is not a text takes neither. An image given as an address is not taken. There is no \"truncate\". The key is found as GeminiModel finds it.",
+			"description": "The Gemini embeddings API (batchEmbedContents). It takes texts, images, audio and documents given as their bytes, a file already uploaded (AiPart->FileRef), \"dimensions\", \"task\" of every kind and, for a document, \"title\": a title goes with the DOCUMENT task only. gemini-embedding-2 has no task field, so for it the task and title are written into the text in Google's form, and an input that is not a text takes neither. An image given as an address is not taken. There is no \"truncate\". The key is found as GeminiModel finds it.\n\ngemini-embedding-2 also gives one vector to several parts together (AiEmbedRequest->AddCombined), such as an image with its caption. With a task, or a title, such an input must hold texts only: the task is written into the first of them, and the title goes on that first part.",
 			"functions": {
 				"BuildBody": {
 					"descriptions": ["**Builds the request body, public so it can be inspected without a server. It holds what the model takes; Embed fails a call that asks for more.**\n\n```method : public : BuildBody(request:AiEmbedRequest) ~ JsonElement```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: JsonElement"]
@@ -2078,7 +2154,7 @@
 			}
 		},
 		"API.AI.OpenAIModel": {
-			"description": "The OpenAI Responses API (POST /responses): text, images and documents, function and custom tools, the tools OpenAI runs, reasoning with its summaries, structured output, stored responses, conversations and background work. OpenAIChatModel is the Chat Completions API, which compatible servers speak.\n\nA reply keeps the response as it came (AiReply->GetRaw), and a turn that holds one is sent back item for item, so reasoning, hosted tools' items and message phases are not lost. Continue a stored response with AiRequest->SetPreviousReplyId(reply->GetId()) or a conversation with SetConversationId: only what follows it in the conversation is then sent. With SetStore(false), the reasoning comes back encrypted and is sent back that way.\n\nThe tools OpenAI runs (AiHostedTool) are web search, code execution, file search, computer use (which takes no screen size: the model reads it from the screenshots) and MCP servers, which it calls without approval unless the tool is Set(\"require_approval\", ...). Their calls are HOSTED_CALL parts. A call the program has to answer itself (computer use, shell, an MCP approval) is one too, with the stop reason \"other\": answer it with AiConversation->AddItem. Other tools of OpenAI's are added as they are with AiOptions->Set(\"tools\", array).\n\nThe options it does not have (top_k, seed, stop, penalties, candidate_count, thinking_budget) fail the call with kind UNSUPPORTED and nothing is sent; thinking asks for reasoning summaries, and false turns reasoning off. The key is found as OpenAIChatModel finds it.",
+			"description": "The OpenAI Responses API (POST /responses): text, images and documents, function and custom tools, the tools OpenAI runs, reasoning with its summaries, structured output, stored responses, conversations and background work. OpenAIChatModel is the Chat Completions API, which compatible servers speak.\n\nA reply keeps the response as it came (AiReply->GetRaw), and a turn that holds one is sent back item for item, so reasoning, hosted tools' items and message phases are not lost. Continue a stored response with AiRequest->SetPreviousReplyId(reply->GetId()) or a conversation with SetConversationId: only what follows it in the conversation is then sent. With SetStore(false), the reasoning comes back encrypted and is sent back that way.\n\nThe tools OpenAI runs (AiHostedTool) are web search, code execution, file search, computer use (which takes no screen size: the model reads it from the screenshots), image generation and MCP servers, which it calls without approval unless the tool is Set(\"require_approval\", ...). Their calls are HOSTED_CALL parts, and an image that was made is an image part after its call. A call the program has to answer itself (computer use, a shell command, a file patch, an MCP approval) is one too, with the stop reason \"other\": answer it with AiConversation->AddItem. AiShellCall->Pending and AiPatchCall->Pending read the shell and patch calls and make their answers; nothing is run or changed unless the program does it. Other tools of OpenAI's are added as they are with AiOptions->Set(\"tools\", array).\n\nThe options it does not have (top_k, seed, stop, penalties, candidate_count, thinking_budget) fail the call with kind UNSUPPORTED and nothing is sent; thinking asks for reasoning summaries, and false turns reasoning off. The key is found as OpenAIChatModel finds it.",
 			"functions": {
 				"BuildBody": {
 					"descriptions": ["**Builds the request body, public so it can be inspected without a server. It holds the options the model takes (Supports)**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
@@ -30957,6 +31033,12 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"AiPatchCall": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"AiReply": [
 			{
 				"bundle": "API.AI",
@@ -30982,6 +31064,12 @@
 			}
 		],
 		"AiSegment": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiShellCall": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -36016,7 +36104,13 @@
 			"items": [
 				{ "name": "NONE", "value": "0", "description": "" },
 				{ "name": "DOCUMENT", "value": "1", "description": "" },
-				{ "name": "QUERY", "value": "2", "description": "" }
+				{ "name": "QUERY", "value": "2", "description": "" },
+				{ "name": "SEMANTIC_SIMILARITY", "value": "3", "description": "" },
+				{ "name": "CLASSIFICATION", "value": "4", "description": "" },
+				{ "name": "CLUSTERING", "value": "5", "description": "" },
+				{ "name": "QUESTION_ANSWERING", "value": "6", "description": "" },
+				{ "name": "FACT_VERIFICATION", "value": "7", "description": "" },
+				{ "name": "CODE_QUERY", "value": "8", "description": "" }
 			]
 		},
 		"API.AI.AiHostedTool#Kind": {
@@ -36032,7 +36126,10 @@
 				{ "name": "FILE_SEARCH", "value": "3", "description": "" },
 				{ "name": "COMPUTER_USE", "value": "4", "description": "" },
 				{ "name": "MAPS", "value": "5", "description": "" },
-				{ "name": "MCP_SERVER", "value": "6", "description": "" }
+				{ "name": "MCP_SERVER", "value": "6", "description": "" },
+				{ "name": "IMAGE_GENERATION", "value": "7", "description": "" },
+				{ "name": "SHELL", "value": "8", "description": "" },
+				{ "name": "APPLY_PATCH", "value": "9", "description": "" }
 			]
 		},
 		"API.AI.AiOptions#ToolChoice": {
@@ -38488,6 +38585,7 @@
 		"FirstProvider": ["API.AI.AiLog"],
 		"Fits": ["API.LocalModels.ImagePreprocessor"],
 		"FixedSize": ["API.LocalModels.ImagePreprocessor"],
+		"Flattened": ["API.AI.AiEmbedRequest"],
 		"GaveUp": ["API.AI.AiLog"],
 		"GenerateFor": ["API.AI.AiModel"],
 		"GetEmbedder": ["API.LocalModels.PoseEstimator"],
@@ -38581,6 +38679,7 @@
 		"IsPlanar": ["API.LocalModels.ImagePreprocessor"],
 		"IsRawPixels": ["API.LocalModels.ImagePreprocessor"],
 		"IsReplaying": ["API.Agent.Agent"],
+		"IsResponsesOnly": ["API.AI.AiHostedTool"],
 		"IsSameFile": ["API.Onnx.OnnxRuntime"],
 		"IsText": ["Web.HTTP.KeyGuard"],
 		"IsTextInput": ["API.AI.AiMessage"],

@@ -266,8 +266,10 @@ class AskOpenAI {
 
 - **Turns.** A reply added back to the conversation goes out as the items it came as, reasoning included, so a tool loop with a reasoning model is accepted. Another provider's turn is sent as its text and calls. `OpenAIChatModel` sends a compatible server's `reasoning_content` back with the tool calls it led to, to the address that gave it.
 - **Reasoning.** `SetThinking(true)` asks for summaries, which `GetThinking()` reads; `SetThinking(false)` turns reasoning off. `SetEffort` sets how hard the model thinks.
-- **Hosted tools.** Web search, code execution, file search, computer use (the API takes no screen size) and MCP servers, which are called without approval unless the tool is `Set("require_approval", ...)`. Add OpenAI's other tools, such as image generation, with `options->Set("tools", array)`: they are added to the request's own. URL context and maps are refused.
-- **A call you answer yourself.** Computer use, shell, patch and MCP approval requests stop the reply with the reason `other` and are hosted calls. Answer with `conversation->AddItem(json)` and send again.
+- **Hosted tools.** Web search, code execution, file search, computer use (the API takes no screen size), image generation, a shell, file patches and MCP servers, which are called without approval unless the tool is `Set("require_approval", ...)`. Add a tool with no `AiHostedTool` of its own with `options->Set("tools", array)`: it is added to the request's own. URL context and maps are refused. Image generation, the shell and patches are this model's alone.
+- **Images.** `AiHostedTool->ImageGeneration()` gives the reply an image part, after the hosted call `image_generation_call`, whose arguments hold the `revised_prompt`. An image that failed is a tool result with `IsError()` true. `Set` chooses `size`, `quality`, `output_format` and the rest.
+- **Shell commands and patches.** `AiHostedTool->Shell()` and `ApplyPatch()` run and change nothing. `AiShellCall->Pending(reply)` and `AiPatchCall->Pending(reply)` give the program the calls to decide on. Answer each with `conversation->AddItem`: `call->AddOutput(stdout, stderr, exit_code)` for each command and then `ToOutput()`, or `Decline(reason)`; for a patch, `Applied(message)` or `Failed(message)`. Both lists are empty for a reply that failed, was cut short or is still running. Treat the commands, paths and patches as untrusted input. `Shell()->Set("environment", ...)` asks for a container of OpenAI's, which runs its own commands.
+- **A call you answer yourself.** Computer use, shell, patch and MCP approval requests stop the reply with the reason `other` and are hosted calls. Answer with `conversation->AddItem(json)` and send again; `AiChat` does that with `chat->Send()`.
 - **Stored and background work.** `SetPreviousReplyId`, `SetConversationId`, `SetStore` and `SetBackground` are `AiRequest`'s. A queued background reply is a success whose stop reason is `other`; get its result with `API.OpenAI.Responses.StoredResponse->Wait`.
 - **Over a WebSocket.** `API.OpenAI.Responses.ResponsesSocket` is an `OpenAIModel` that keeps one connection, for long tool loops. It keeps the key and headers it was opened with: after a change to either on the endpoint it refuses to send, so open another.
 - **Custom tools.** `AiToolSpec->SetTextInput()` makes a tool take free text, and `SetGrammar("lark", ...)` or `SetGrammar("regex", ...)` text of that shape. Read it with `call->GetInput()`; a handler also finds it as the argument `input`.
@@ -391,7 +393,7 @@ An embedder turns texts into vectors: `Embed(texts)` returns `AiEmbeddings`, whi
 | Embedder | Needs | Takes besides texts |
 |---|---|---|
 | `OpenAIEmbedder->New(model, Nil)`, also for compatible servers | `OPENAI_API_KEY` | `SetDimensions` |
-| `GeminiEmbedder->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | images, audio, documents and uploaded files; `SetDimensions`, `SetTask`, `SetTitle` |
+| `GeminiEmbedder->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | images, audio, documents and uploaded files; `SetDimensions`, every `SetTask`, `SetTitle`, `AddCombined` |
 | `OllamaEmbedder->New(model)` | a local server | images and audio; `SetDimensions`, `SetTruncate` |
 
 ```ruby
@@ -407,7 +409,9 @@ else {
 
 A provider's embedder does not know the length of its model's vectors before it is called: `GetDimension()` is 0 until a call that asked for no length (no `SetDimensions`) has answered, and says that length from then on. To size an index before indexing anything, embed one text first and take the result's `GetDimension()`.
 
-Anything else an `AiEmbedRequest` asks for fails as `UNSUPPORTED` and nothing is sent. `SetTask` and `SetTitle` are for searching: `QUERY` for what is searched for, `DOCUMENT` (with a title, if there is one) for what is searched.
+Anything else an `AiEmbedRequest` asks for fails as `UNSUPPORTED` and nothing is sent. `SetTask` says what the vectors are for. `QUERY` (what is searched for) and `DOCUMENT` (what is searched, with a title if there is one) are for searching. `GeminiEmbedder` also takes `SEMANTIC_SIMILARITY`, `CLASSIFICATION`, `CLUSTERING`, `QUESTION_ANSWERING`, `FACT_VERIFICATION` and `CODE_QUERY`.
+
+`AddText` and `AddInput` give each input a vector of its own. `AddCombined(parts)` gives several parts one vector together, such as an image with its caption. It needs `GeminiEmbedder` with `gemini-embedding-2`, and with a task or a title the parts must all be texts.
 
 An embedder of your own derives from `AiEmbedder`, and then has the same checks and the same log:
 

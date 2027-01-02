@@ -1,0 +1,414 @@
+# EXTRA_LIBS: ai_api,llm_util,regex,net,cipher,misc
+#~
+GeminiEmbedder's one vector for several parts (AiEmbedRequest->AddCombined) and its task types, against a
+server on loopback: no key is real and nothing leaves this machine.
+
+What is sent: the parts of a combined input in one content, each task as gemini-embedding-001 is told it (the
+taskType field) and as gemini-embedding-2 is (in the text). What is refused before anything is sent: a model or
+an embedder that has no such thing, and parts that can't go together. What comes back: every way a reply can fail
+to be one vector for each input, a failure after a success, and a key the server says back, which reaches neither
+the error nor a log. A log replays a combined input only for the same parts, grouped the same way.
+~#
+use API.AI;
+use Data.JSON;
+use Collection, System.IO.Net, System.Concurrency;
+
+# answers every request with what the test set, and keeps what it was sent
+class CombinedServer from Thread {
+  @server : TCPSocketServer;
+  @hits : static : Int;
+  @status : static : String;
+  @answer : static : String;
+  @path : static : String;
+  @body : static : String;
+  # the length the reply claims beyond what it sends
+  @cut : static : Int;
+
+  New(server : TCPSocketServer) {
+    Parent();
+    @server := server;
+  }
+
+  function : Answer(status : String, answer : String) ~ Nil {
+    @status := status;
+    @answer := answer;
+    @hits := 0;
+    @path := "";
+    @body := "";
+    @cut := 0;
+  }
+
+  function : Answer(answer : String) ~ Nil {
+    Answer("200 OK", answer);
+  }
+
+  function : CutShort(answer : String, missing : Int) ~ Nil {
+    Answer("200 OK", answer);
+    @cut := missing;
+  }
+
+  function : GetHits() ~ Int {
+    return @hits;
+  }
+
+  function : GetPath() ~ String {
+    return @path;
+  }
+
+  function : GetBody() ~ String {
+    return @body;
+  }
+
+  method : public : Run(arg : System.Base) ~ Nil {
+    while(true) {
+      client := @server->Accept();
+      if(client = Nil) {
+        return;
+      };
+
+      length := 0;
+      first := true;
+      line := client->ReadLine();
+      while(line <> Nil & line->Size() > 0) {
+        lower := line->ToLower();
+        if(first) {
+          words := line->Split(" ");
+          if(words->Size() > 1) {
+            @path := words[1];
+          };
+          first := false;
+        }
+        else if(lower->StartsWith("content-length:")) {
+          length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+        };
+        line := client->ReadLine();
+      };
+      body := "";
+      if(length > 0) {
+        request := Byte->New[length];
+        read := 0;
+        count := 1;
+        while(read < length & count > 0) {
+          count := client->ReadBuffer(read, length - read, request);
+          read += count > 0 ? count : 0;
+        };
+        body := String->New(request);
+      };
+      @body := body;
+      @hits += 1;
+
+      answer := @answer;
+      status := @status;
+      size := answer->ToByteArray()->Size() + @cut;
+      client->WriteString("HTTP/1.1 {$status}\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+      client->WriteString(answer);
+      client->Flush();
+      client->CloseGracefully();
+    };
+  }
+}
+
+# an embedder that knows the DOCUMENT and QUERY tasks alone
+class TaskOnlyEmbedder from AiEmbedder {
+  New() {
+    Parent(["task"]);
+  }
+
+  method : public : GetName() ~ String {
+    return "task-only";
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+    made := AiEmbeddings->New();
+    inputs := request->GetInputs();
+    each(i : inputs) {
+      made->Add([1.0]);
+    };
+    return made;
+  }
+}
+
+class AiEmbedCombinedTest {
+  @failures : static : Int;
+  @url : static : String;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    @failures := 0;
+
+    server := TCPSocketServer->New(0);
+    if(<>server->Listen(8)) {
+      "FAIL: no socket to listen on"->PrintLine();
+      Runtime->Exit(1);
+    };
+    port := server->GetPort();
+    @url := "http://127.0.0.1:{$port}";
+    thread := CombinedServer->New(server);
+    thread->Execute(Nil);
+
+    Request();
+    Sent();
+    Tasks();
+    Refusals();
+    Replies();
+    Log();
+
+    if(@failures > 0) {
+      "FAIL: {$@failures} check(s) failed"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS"->PrintLine();
+    # the server thread blocks in accept; end the process
+    Runtime->Exit(0);
+  }
+
+  function : Gemini(model : String) ~ GeminiEmbedder {
+    embedder := GeminiEmbedder->New(model, "local-only-value");
+    endpoint := AiEndpoint->New("{$@url}/v1beta");
+    endpoint->SetRetries(0);
+    embedder->SetEndpoint(endpoint);
+    return embedder;
+  }
+
+  function : Bytes(first : Int) ~ Byte[] {
+    data := Byte->New[3];
+    data[0] := first;
+    data[1] := 2;
+    data[2] := 3;
+    return data;
+  }
+
+  function : Two(first : AiPart, second : AiPart) ~ Vector<AiPart> {
+    parts := Vector->New()<AiPart>;
+    parts->AddBack(first);
+    parts->AddBack(second);
+    return parts;
+  }
+
+  function : Captioned(caption : String, first : Int) ~ Vector<AiPart> {
+    return Two(AiPart->Text(caption), AiPart->Image("image/png", Bytes(first)));
+  }
+
+  function : Json(text : String) ~ String {
+    parsed := JsonParser->TextToElement(text);
+    return parsed = Nil ? "" : parsed->ToString();
+  }
+
+  # whether the server was sent this JSON
+  function : WasSent(expected : String) ~ Bool {
+    got := Json(CombinedServer->GetBody());
+    want := Json(expected);
+    if(<>got->Equals(want)) {
+      "    sent: {$got}"->PrintLine();
+      "    want: {$want}"->PrintLine();
+      return false;
+    };
+    return true;
+  }
+
+  function : Fails(made : AiEmbeddings, kind : String, part : String) ~ Bool {
+    ok := <>made->IsOk() & made->GetSize() = 0 & made->GetKindName()->Equals(kind);
+    if(ok) {
+      ok := made->GetError()->Find(part) > -1;
+    };
+    if(<>ok) {
+      "    got: ok={$(made->IsOk())} {$(made->GetKindName())} {$(made->GetError())}"->PrintLine();
+    };
+    return ok;
+  }
+
+  function : Unsent(made : AiEmbeddings, kind : String, part : String) ~ Bool {
+    return Fails(made, kind, part) & CombinedServer->GetHits() = 0;
+  }
+
+  function : Combined(parts : Vector<AiPart>) ~ AiEmbedRequest {
+    return AiEmbedRequest->New()->AddCombined(parts);
+  }
+
+  function : Request() ~ Nil {
+    "-- the request"->PrintLine();
+    request := AiEmbedRequest->New()->AddText("plain")->AddCombined(Captioned("a bicycle", 1));
+    Check("one input for each vector", request->GetInputs()->Size() = 2);
+    Check("and says which is combined", <>request->IsCombined(0) & request->IsCombined(1) & <>request->IsCombined(2) & <>request->IsCombined(-1));
+    held := request->GetInputs()->Get(1)->GetParts();
+    Check("with its parts", held->Size() = 2 & held->Get(0)->GetText()->Equals("a bicycle") & held->Get(1)->GetKind() = AiPart->Kind->IMAGE);
+    Check("a request that can be sent", request->Problem() = Nil);
+    Check("the tasks have names", request->GetTaskName()->Equals("none") & request->SetTask(AiEmbedRequest->Task->CODE_QUERY)->GetTaskName()->Equals("code_query"));
+  }
+
+  function : Sent() ~ Nil {
+    "-- one vector for several parts"->PrintLine();
+    embedder := Gemini("gemini-embedding-2");
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":[1,2]}]}");
+    made := embedder->Embed(Combined(Captioned("A red bicycle", 1)));
+    Check("one vector", made->IsOk() & made->GetSize() = 1 & made->GetDimension() = 2);
+    Check("to batchEmbedContents", CombinedServer->GetPath()->Equals("/v1beta/models/gemini-embedding-2:batchEmbedContents"));
+    Check("the caption and the image in one content", WasSent("{\"requests\":[{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"text\":\"A red bicycle\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"AQID\"}}]}}]}"));
+
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":[1,2]},{\"values\":[3,4]},{\"values\":[5,6]}]}");
+    mixed := AiEmbedRequest->New()->AddText("one")->AddCombined(Two(AiPart->Text("two"), AiPart->FileRef("https://files/abc", "audio/mp3")))->AddText("three");
+    made := embedder->Embed(mixed->SetDimensions(2));
+    Check("beside inputs of their own, in order", made->IsOk() & made->GetSize() = 3 & made->GetVector(1)[0] = 3.0);
+    Check("as three requests", WasSent("{\"requests\":[{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"text\":\"one\"}]},\"embedContentConfig\":{\"outputDimensionality\":2}},{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"text\":\"two\"},{\"fileData\":{\"fileUri\":\"https://files/abc\",\"mimeType\":\"audio/mp3\"}}]},\"embedContentConfig\":{\"outputDimensionality\":2}},{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"text\":\"three\"}]},\"embedContentConfig\":{\"outputDimensionality\":2}}]}"));
+
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":[1,2]}]}");
+    texts := Two(AiPart->Text("Paris is in France.")->SetTitle("France"), AiPart->Text("It has the Louvre."));
+    made := embedder->Embed(Combined(texts)->SetTask(AiEmbedRequest->Task->DOCUMENT));
+    Check("the task and title into the first text only", made->IsOk() & WasSent("{\"requests\":[{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"text\":\"title: France | text: Paris is in France.\"},{\"text\":\"It has the Louvre.\"}]}}]}"));
+  }
+
+  # what each task is to the model that has a field for it, and to the one that reads it in the text
+  function : Tasks() ~ Nil {
+    "-- every task"->PrintLine();
+    old := Gemini("gemini-embedding-001");
+    new := Gemini("gemini-embedding-2");
+    Task(old, new, AiEmbedRequest->Task->QUERY, "RETRIEVAL_QUERY", "task: search result | query: x");
+    Task(old, new, AiEmbedRequest->Task->DOCUMENT, "RETRIEVAL_DOCUMENT", "title: none | text: x");
+    Task(old, new, AiEmbedRequest->Task->SEMANTIC_SIMILARITY, "SEMANTIC_SIMILARITY", "task: sentence similarity | query: x");
+    Task(old, new, AiEmbedRequest->Task->CLASSIFICATION, "CLASSIFICATION", "task: classification | query: x");
+    Task(old, new, AiEmbedRequest->Task->CLUSTERING, "CLUSTERING", "task: clustering | query: x");
+    Task(old, new, AiEmbedRequest->Task->QUESTION_ANSWERING, "QUESTION_ANSWERING", "task: question answering | query: x");
+    Task(old, new, AiEmbedRequest->Task->FACT_VERIFICATION, "FACT_VERIFICATION", "task: fact checking | query: x");
+    Task(old, new, AiEmbedRequest->Task->CODE_QUERY, "CODE_RETRIEVAL_QUERY", "task: code retrieval | query: x");
+  }
+
+  function : Task(old : GeminiEmbedder, new : GeminiEmbedder, task : AiEmbedRequest->Task, field : String, written : String) ~ Nil {
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":[1]}]}");
+    request := AiEmbedRequest->New()->AddText("x")->SetTask(task);
+    made := old->Embed(request);
+    Check("{$field} as a field", made->IsOk() & WasSent("{\"requests\":[{\"model\":\"models/gemini-embedding-001\",\"content\":{\"parts\":[{\"text\":\"x\"}]},\"embedContentConfig\":{\"taskType\":\"{$field}\"}}]}"));
+    made := new->Embed(request);
+    Check("{$field} in the text", made->IsOk() & WasSent("{\"requests\":[{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"text\":\"{$written}\"}]}}]}"));
+  }
+
+  function : Refusals() ~ Nil {
+    "-- what is refused, with nothing sent"->PrintLine();
+    CombinedServer->Answer("{}");
+    embedder := Gemini("gemini-embedding-2");
+    caption := Captioned("a", 1);
+
+    Check("gemini-embedding-001 takes one text", Unsent(Gemini("gemini-embedding-001")->Embed(Combined(caption)), "UNSUPPORTED", "gemini-embedding-2"));
+    openai := OpenAIEmbedder->New("m", "local-only-value");
+    openai->SetEndpoint(AiEndpoint->New("{$@url}/v1"));
+    Check("OpenAI has no combined input", Unsent(openai->Embed(Combined(Two(AiPart->Text("a"), AiPart->Text("b")))), "UNSUPPORTED", "combined_input"));
+    ollama := OllamaEmbedder->New("m");
+    ollama->SetEndpoint(AiEndpoint->New(@url));
+    Check("nor has Ollama", Unsent(ollama->Embed(Combined(caption)), "UNSUPPORTED", "combined_input"));
+
+    task_only := TaskOnlyEmbedder->New();
+    Check("an embedder of two tasks takes them", task_only->Embed(AiEmbedRequest->New()->AddText("a")->SetTask(AiEmbedRequest->Task->QUERY))->IsOk());
+    Check("and is not handed another", Fails(task_only->Embed(AiEmbedRequest->New()->AddText("a")->SetTask(AiEmbedRequest->Task->CLUSTERING)), "UNSUPPORTED", "task_types"));
+    Check("OpenAI has no task of either sort", Unsent(openai->Embed(AiEmbedRequest->New()->AddText("a")->SetTask(AiEmbedRequest->Task->CLASSIFICATION)), "UNSUPPORTED", "task"));
+
+    Check("media and a task", Unsent(embedder->Embed(Combined(caption)->SetTask(AiEmbedRequest->Task->DOCUMENT)), "UNSUPPORTED", "holds media"));
+    Check("a title on a later part", Unsent(embedder->Embed(Combined(Two(AiPart->Text("a"), AiPart->Text("b")->SetTitle("t")))->SetTask(AiEmbedRequest->Task->DOCUMENT)), "UNSUPPORTED", "first part"));
+    titled := Two(AiPart->Text("a")->SetTitle("t"), AiPart->Text("b"));
+    Check("a title without the DOCUMENT task", Unsent(embedder->Embed(Combined(titled)), "UNSUPPORTED", "DOCUMENT"));
+    Check("an image given as an address", Unsent(embedder->Embed(Combined(Two(AiPart->Text("a"), AiPart->ImageUrl("https://example.test/a.png")))), "UNSUPPORTED", "address"));
+
+    Check("no parts", Unsent(embedder->Embed(Combined(Vector->New()<AiPart>)), "CONFIG", "no parts"));
+    Check("no list of parts", Unsent(embedder->Embed(Combined(Nil)), "CONFIG", "no parts"));
+    empty : AiPart;
+    Check("a part that is Nil", Unsent(embedder->Embed(Combined(Two(AiPart->Text("a"), empty))), "CONFIG", "is Nil"));
+    Check("an empty text among them", Unsent(embedder->Embed(Combined(Two(AiPart->Text("a"), AiPart->Text("")))), "CONFIG", "part 2 is an empty text"));
+    Check("an image with no bytes", Unsent(embedder->Embed(Combined(Two(AiPart->Text("a"), AiPart->Image("image/png", Byte->New[0])))), "CONFIG", "part 2"));
+    call := AiPart->ToolCall(AiToolCall->New("c", "f", Nil));
+    Check("a part that can't be embedded", Unsent(embedder->Embed(Combined(Two(AiPart->Text("a"), call))), "CONFIG", "tool_call"));
+    inner := Combined(Captioned("a", 1))->GetInputs()->Get(0);
+    Check("a combined input inside another", Unsent(embedder->Embed(Combined(Two(AiPart->Text("a"), inner))), "CONFIG", "part 2"));
+    Check("one bad input refuses the whole request", Unsent(embedder->Embed(AiEmbedRequest->New()->AddText("fine")->AddCombined(Nil)), "CONFIG", "input 2"));
+  }
+
+  function : Replies() ~ Nil {
+    "-- what comes back"->PrintLine();
+    embedder := Gemini("gemini-embedding-2");
+    request := Combined(Captioned("a", 1));
+
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":[1,2]},{\"values\":[3,4]}]}");
+    Check("a vector for each part is not what was asked", Fails(embedder->Embed(request), "PROTOCOL", "2 vectors for 1 inputs"));
+    CombinedServer->Answer("{\"embeddings\":[{}]}");
+    Check("no values", Fails(embedder->Embed(request), "PROTOCOL", "not a list of numbers"));
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":\"AAAA\"}]}");
+    Check("values of another type", Fails(embedder->Embed(request), "PROTOCOL", "not a list of numbers"));
+    CombinedServer->Answer("{\"embeddings\":{\"values\":[1]}}");
+    Check("embeddings that are no list", Fails(embedder->Embed(request), "PROTOCOL", "did not contain embeddings"));
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":[1");
+    Check("half a body", Fails(embedder->Embed(request), "PROTOCOL", "JSON"));
+    CombinedServer->CutShort("{\"embeddings\":[{\"values\":[1,2]}]}", 40);
+    lost := embedder->Embed(request);
+    Check("a connection closed before the length it gave", <>lost->IsOk() & lost->GetSize() = 0);
+
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":[1,2]}]}");
+    worked := embedder->Embed(request);
+    CombinedServer->Answer("500 Internal Server Error", "{\"error\":{\"message\":\"out of capacity\"}}");
+    failed := embedder->Embed(request);
+    Check("an error after a success", worked->IsOk() & Fails(failed, "HTTP", "out of capacity"));
+    Check("the earlier vectors are untouched", worked->GetSize() = 1 & worked->GetVector(0)[1] = 2.0);
+
+    CombinedServer->Answer("400 Bad Request", "{\"error\":{\"message\":\"API key local-only-value not valid\"}}");
+    denied := embedder->Embed(request);
+    Check("without the key the server said back", Fails(denied, "HTTP", "not valid") & denied->GetError()->Find("local-only-value") < 0);
+  }
+
+  function : Recorded(request : AiEmbedRequest, tape : String) ~ AiEmbeddings {
+    embedder := Gemini("gemini-embedding-2");
+    embedder->SetLog(AiLog->Parse(tape));
+    return embedder->Embed(request);
+  }
+
+  function : Refused(made : AiEmbeddings) ~ Bool {
+    return Fails(made, "CONFIG", "replay");
+  }
+
+  function : Log() ~ Nil {
+    "-- a log"->PrintLine();
+    embedder := Gemini("gemini-embedding-2");
+    log := AiLog->New();
+    embedder->SetLog(log);
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":[1,2]}]}");
+    first := embedder->Embed(Combined(Captioned("a bicycle local-only-value", 1)));
+    tape := log->ToString();
+    Check("a combined input is recorded", first->IsOk() & log->Size() = 1);
+    Check("without the image's bytes or the key", tape->Find("AQID") < 0 & tape->Find("local-only-value") < 0);
+
+    refusals := AiLog->New();
+    embedder->SetLog(refusals);
+    CombinedServer->Answer("400 Bad Request", "{\"error\":{\"message\":\"API key local-only-value not valid\"}}");
+    embedder->Embed(Combined(Captioned("a", 1)));
+    Check("nor a key a refusal says back", refusals->ToString()->Find("local-only-value") < 0);
+
+    CombinedServer->Answer("500 Internal Server Error", "{}");
+    again := Recorded(Combined(Captioned("a bicycle local-only-value", 1)), tape);
+    Check("the same parts replay", again->IsOk() & again->GetVector(0)[1] = 2.0 & CombinedServer->GetHits() = 0);
+    Check("another image does not", Refused(Recorded(Combined(Captioned("a bicycle local-only-value", 9)), tape)));
+    Check("nor another caption", Refused(Recorded(Combined(Captioned("a car local-only-value", 1)), tape)));
+    apart := AiEmbedRequest->New()->AddText("a bicycle local-only-value")->AddInput(AiPart->Image("image/png", Bytes(1)));
+    Check("nor the same parts apart", Refused(Recorded(apart, tape)));
+
+    log := AiLog->New();
+    embedder := Gemini("gemini-embedding-001");
+    embedder->SetLog(log);
+    CombinedServer->Answer("{\"embeddings\":[{\"values\":[1]}]}");
+    embedder->Embed(AiEmbedRequest->New()->AddText("x")->SetTask(AiEmbedRequest->Task->CLASSIFICATION));
+    another := Gemini("gemini-embedding-001");
+    another->SetLog(AiLog->Parse(log->ToString()));
+    Check("another task does not replay", Refused(another->Embed(AiEmbedRequest->New()->AddText("x")->SetTask(AiEmbedRequest->Task->CLUSTERING))));
+    another->SetLog(AiLog->Parse(log->ToString()));
+    Check("nor DOCUMENT in its place", Refused(another->Embed(AiEmbedRequest->New()->AddText("x")->SetTask(AiEmbedRequest->Task->DOCUMENT))));
+    another->SetLog(AiLog->Parse(log->ToString()));
+    Check("the same one does", another->Embed(AiEmbedRequest->New()->AddText("x")->SetTask(AiEmbedRequest->Task->CLASSIFICATION))->IsOk());
+  }
+}

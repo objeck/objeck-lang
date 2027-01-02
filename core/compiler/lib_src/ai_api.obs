@@ -2950,9 +2950,14 @@ if(value = Nil) {
 	}
 
 	#~
-	A tool the provider runs itself: web search, fetching the addresses of a prompt, code execution, file
-	search, computer use, maps, or a remote MCP server. A request offers them beside the program's own tools
-	(AiRequest->AddHostedTool). They are sent only by a model that supports "hosted_tools".
+	A tool the provider runs itself or defines the calls of: web search, fetching the addresses of a prompt,
+	code execution, file search, computer use, maps, a remote MCP server, image generation, a shell and file
+	patches. A request offers them beside the program's own tools (AiRequest->AddHostedTool). They are sent only
+	by a model that supports "hosted_tools". Image generation, the shell and patches are OpenAIModel's alone
+	(the Responses API): another model fails such a request and sends nothing.
+
+	A shell and a patch tool run nothing by themselves, and neither does this library: the model asks, and the
+	program decides what to do (AiShellCall, AiPatchCall).
 
 ```
 request := AiRequest->New("Who won the match last night?");
@@ -2985,7 +2990,10 @@ request->AddHostedTool(server);
 			FILE_SEARCH,
 			COMPUTER_USE,
 			MAPS,
-			MCP_SERVER
+			MCP_SERVER,
+			IMAGE_GENERATION,
+			SHELL,
+			APPLY_PATCH
 		}
 
 		New : private(kind : AiHostedTool->Kind) {
@@ -3057,6 +3065,47 @@ request->AddHostedTool(server);
 			tool := AiHostedTool->New(AiHostedTool->Kind->MCP_SERVER);
 			tool->Serves(name, url);
 			return tool;
+		}
+
+		#~
+		Making and editing images (OpenAIModel). An image arrives as an image part of the reply, after the hosted
+		call named "image_generation_call" whose arguments hold the item, its revised_prompt among them; nothing
+		has to be answered. One that failed is a tool result with IsError() true. Choose the model, size,
+		quality, background and output_format with Set
+		@return the tool
+		~#
+		function : ImageGeneration() ~ AiHostedTool {
+			return AiHostedTool->New(AiHostedTool->Kind->IMAGE_GENERATION);
+		}
+
+		#~
+		A shell on the program's own machine (OpenAIModel). The model asks for commands and nothing runs them:
+		read what it asks with AiShellCall->Pending(reply), decide, and answer each call with
+		AiConversation->AddItem. Set("environment", ...) asks for a container of OpenAI's instead, whose
+		commands OpenAI runs and answers itself
+		@return the tool
+		~#
+		function : Shell() ~ AiHostedTool {
+			return AiHostedTool->New(AiHostedTool->Kind->SHELL);
+		}
+
+		#~
+		Changing files by patches (OpenAIModel). The model asks for one change to one file in each call and
+		nothing is changed: read them with AiPatchCall->Pending(reply), decide, and answer each call with
+		AiConversation->AddItem
+		@return the tool
+		~#
+		function : ApplyPatch() ~ AiHostedTool {
+			return AiHostedTool->New(AiHostedTool->Kind->APPLY_PATCH);
+		}
+
+		#~
+		@hidden
+		~#
+		# whether only the OpenAI Responses API has a form for the tool
+		method : public : IsResponsesOnly() ~ Bool {
+			return @kind = AiHostedTool->Kind->IMAGE_GENERATION | @kind = AiHostedTool->Kind->SHELL
+				| @kind = AiHostedTool->Kind->APPLY_PATCH;
 		}
 
 		method : Searches(store_ids : String[]) ~ Nil {
@@ -3165,7 +3214,8 @@ request->AddHostedTool(server);
 
 		#~
 		Gets the kind as text
-		@return web_search, url_context, code_execution, file_search, computer_use, maps or mcp_server
+		@return web_search, url_context, code_execution, file_search, computer_use, maps, mcp_server,
+		image_generation, shell or apply_patch
 		~#
 		method : public : GetKindName() ~ String {
 			select(@kind) {
@@ -3191,6 +3241,18 @@ request->AddHostedTool(server);
 
 				label AiHostedTool->Kind->MCP_SERVER {
 					return "mcp_server";
+				}
+
+				label AiHostedTool->Kind->IMAGE_GENERATION {
+					return "image_generation";
+				}
+
+				label AiHostedTool->Kind->SHELL {
+					return "shell";
+				}
+
+				label AiHostedTool->Kind->APPLY_PATCH {
+					return "apply_patch";
 				}
 			};
 			return "web_search";
@@ -3369,6 +3431,420 @@ request->AddHostedTool(server);
 				json->Insert("options", options);
 			};
 			return json;
+		}
+	}
+
+	#~
+	A call of the shell tool (AiHostedTool->Shell) that waits for the program. Nothing has run: the program
+	looks at the commands, runs those it chooses to, if any, and says how each went. The commands are the
+	model's own words, so treat them as untrusted input.
+
+```
+calls := AiShellCall->Pending(reply);
+each(i : calls) {
+  call := calls->Get(i);
+  commands := call->GetCommands();
+  each(j : commands) {
+    # your own check here; the library runs nothing
+    command := commands->Get(j);
+    call->AddOutput("", "not allowed: {$command}", 126);
+  };
+  conversation->AddItem(call->ToOutput());
+};
+reply := model->Generate(request);
+```
+	~#
+	class AiShellCall {
+		@call_id : String;
+		@commands : Vector<String>;
+		@timeout_ms : Int;
+		@max_output_length : Int;
+		@outputs : Vector<JsonElement>;
+
+		New : private(call_id : String, commands : Vector<String>, timeout_ms : Int, max_output_length : Int) {
+			@call_id := call_id;
+			@commands := commands;
+			@timeout_ms := timeout_ms;
+			@max_output_length := max_output_length;
+			@outputs := Vector->New()<JsonElement>;
+		}
+
+		#~
+		The shell calls of a reply that the program is to answer, in order. There are none for a reply that
+		failed, was cut short or filtered, or is still running in the background. A call that OpenAI ran in a
+		container of its own is not among them, nor is one without a call id and a list of commands that are
+		all texts (it stays in the reply as a hosted call part)
+		@param reply the reply of OpenAIModel
+		@return the calls, empty for none
+		~#
+		function : Pending(reply : AiReply) ~ Vector<AiShellCall> {
+			calls := Vector->New()<AiShellCall>;
+			items := AiAsked->Items(reply, "shell_call", "shell_call_output");
+			each(i : items) {
+				call := AiShellCall->Read(items->Get(i));
+				if(call <> Nil) {
+					calls->AddBack(call);
+				};
+			};
+			return calls;
+		}
+
+		# the call an item holds, or Nil when it is not one the program can be asked to answer
+		function : private : Read(item : JsonElement) ~ AiShellCall {
+			# a container's commands run on OpenAI's machines: they are not to be run again here
+			environment := AiJs->Child(item, "environment");
+			if(environment <> Nil) {
+				if(<>environment->IsNull()) {
+					if(<>AiJs->Same(AiJs->Text(environment, "type"), "local")) {
+						return Nil;
+					};
+				};
+			};
+
+			action := AiJs->Child(item, "action");
+			given := AiJs->Child(action, "commands");
+			if(<>AiJs->IsArray(given)) {
+				return Nil;
+			};
+			if(given->Size() = 0) {
+				return Nil;
+			};
+			commands := Vector->New()<String>;
+			each(i : given->Size()) {
+				command := given->Get(i);
+				if(<>AiJs->IsName(command)) {
+					return Nil;
+				};
+				commands->AddBack(String->New(command->GetString()));
+			};
+
+			timeout := AiAsked->Count(action, "timeout_ms");
+			length := AiAsked->Count(action, "max_output_length");
+			if(timeout < 0 | length < 0) {
+				return Nil;
+			};
+			return AiShellCall->New(AiJs->Text(item, "call_id"), commands, timeout, length);
+		}
+
+		#~
+		Gets the id the answer is given under
+		@return the call id
+		~#
+		method : public : GetCallId() ~ String {
+			return @call_id;
+		}
+
+		#~
+		Gets the commands the model asks for, in order
+		@return a list of the caller's own, at least one
+		~#
+		method : public : GetCommands() ~ Vector<String> {
+			commands := Vector->New()<String>;
+			each(i : @commands) {
+				commands->AddBack(@commands->Get(i));
+			};
+			return commands;
+		}
+
+		#~
+		Gets how long the model asks the commands be given
+		@return milliseconds, 0 when it did not say
+		~#
+		method : public : GetTimeoutMs() ~ Int {
+			return @timeout_ms;
+		}
+
+		#~
+		Gets how much output the model asks for
+		@return characters, 0 when it did not say
+		~#
+		method : public : GetMaxOutputLength() ~ Int {
+			return @max_output_length;
+		}
+
+		#~
+		Says how the next command went, one call for each command in their order
+		@param stdout what it wrote, Nil for nothing
+		@param stderr what it wrote to its error stream, Nil for nothing
+		@param exit_code the code it ended with
+		@return self for chaining
+		~#
+		method : public : AddOutput(stdout : String, stderr : String, exit_code : Int) ~ AiShellCall {
+			outcome := AiJs->Object();
+			outcome->Insert("type", "exit");
+			outcome->Insert("exit_code", exit_code);
+			return Add(stdout, stderr, outcome);
+		}
+
+		#~
+		Says the next command ran out of time
+		@param stdout what it wrote before, Nil for nothing
+		@param stderr what it wrote to its error stream, Nil for nothing
+		@return self for chaining
+		~#
+		method : public : AddTimeout(stdout : String, stderr : String) ~ AiShellCall {
+			outcome := AiJs->Object();
+			outcome->Insert("type", "timeout");
+			return Add(stdout, stderr, outcome);
+		}
+
+		method : private : Add(stdout : String, stderr : String, outcome : JsonElement) ~ AiShellCall {
+			one := AiJs->Object();
+			one->Insert("stdout", stdout ?? "");
+			one->Insert("stderr", stderr ?? "");
+			one->Insert("outcome", outcome);
+			@outputs->AddBack(one);
+			return @self;
+		}
+
+		#~
+		The answer to hand to AiConversation->AddItem
+		@return the shell_call_output item, or Nil until there is one output for each command, no more
+		~#
+		method : public : ToOutput() ~ JsonElement {
+			if(@outputs->Size() <> @commands->Size()) {
+				return Nil;
+			};
+			return Item(@outputs);
+		}
+
+		#~
+		The answer for a program that runs none of the commands: each ends with code 1 and the reason as its
+		error output
+		@param reason why, which the model reads
+		@return the shell_call_output item
+		~#
+		method : public : Decline(reason : String) ~ JsonElement {
+			outputs := Vector->New()<JsonElement>;
+			each(i : @commands) {
+				outcome := AiJs->Object();
+				outcome->Insert("type", "exit");
+				outcome->Insert("exit_code", 1);
+				one := AiJs->Object();
+				one->Insert("stdout", "");
+				one->Insert("stderr", reason ?? "");
+				one->Insert("outcome", outcome);
+				outputs->AddBack(one);
+			};
+			return Item(outputs);
+		}
+
+		method : private : Item(outputs : Vector<JsonElement>) ~ JsonElement {
+			list := AiJs->Array();
+			each(i : outputs) {
+				list->Add(outputs->Get(i));
+			};
+			item := AiJs->Object();
+			item->Insert("type", "shell_call_output");
+			item->Insert("call_id", @call_id);
+			if(@max_output_length > 0) {
+				item->Insert("max_output_length", @max_output_length);
+			};
+			item->Insert("output", list);
+			return item;
+		}
+	}
+
+	#~
+	A call of the patch tool (AiHostedTool->ApplyPatch) that waits for the program: one change to one file.
+	Nothing has changed. The path and the patch are the model's own words: check that the path is one the model
+	may touch (no "..", not an absolute path of the model's choosing) before acting on it. The patch is in
+	OpenAI's V4A diff form, which the program applies.
+
+```
+calls := AiPatchCall->Pending(reply);
+each(i : calls) {
+  call := calls->Get(i);
+  path := call->GetPath();
+  conversation->AddItem(call->Failed("changes to {$path} are not allowed"));
+};
+reply := model->Generate(request);
+```
+	~#
+	class AiPatchCall {
+		@call_id : String;
+		@operation : String;
+		@path : String;
+		@diff : String;
+
+		New : private(call_id : String, operation : String, path : String, diff : String) {
+			@call_id := call_id;
+			@operation := operation;
+			@path := path;
+			@diff := diff;
+		}
+
+		#~
+		The patch calls of a reply that the program is to answer, in order. There are none for a reply that
+		failed, was cut short or filtered, or is still running in the background. A call without a call id, a
+		known operation, a path and, unless it deletes, a diff is not among them (it stays in the reply as a
+		hosted call part)
+		@param reply the reply of OpenAIModel
+		@return the calls, empty for none
+		~#
+		function : Pending(reply : AiReply) ~ Vector<AiPatchCall> {
+			calls := Vector->New()<AiPatchCall>;
+			items := AiAsked->Items(reply, "apply_patch_call", "apply_patch_call_output");
+			each(i : items) {
+				call := AiPatchCall->Read(items->Get(i));
+				if(call <> Nil) {
+					calls->AddBack(call);
+				};
+			};
+			return calls;
+		}
+
+		function : private : Read(item : JsonElement) ~ AiPatchCall {
+			operation := AiJs->Child(item, "operation");
+			type := AiJs->Child(operation, "type");
+			path := AiJs->Child(operation, "path");
+			if(<>(AiJs->IsName(type) & AiJs->IsName(path))) {
+				return Nil;
+			};
+			kind := type->GetString();
+			diff : String;
+			if(kind->Equals("create_file") | kind->Equals("update_file")) {
+				given := AiJs->Child(operation, "diff");
+				if(<>AiJs->IsString(given)) {
+					return Nil;
+				};
+				diff := String->New(given->GetString());
+			}
+			else if(<>kind->Equals("delete_file")) {
+				return Nil;
+			};
+			return AiPatchCall->New(AiJs->Text(item, "call_id"), String->New(kind), String->New(path->GetString()), diff);
+		}
+
+		#~
+		Gets the id the answer is given under
+		@return the call id
+		~#
+		method : public : GetCallId() ~ String {
+			return @call_id;
+		}
+
+		#~
+		Gets what is to be done to the file
+		@return create_file, update_file or delete_file
+		~#
+		method : public : GetOperation() ~ String {
+			return @operation;
+		}
+
+		#~
+		Gets the file
+		@return the path the model gave
+		~#
+		method : public : GetPath() ~ String {
+			return @path;
+		}
+
+		#~
+		Gets the patch
+		@return the V4A diff (the whole content, for a new file), or Nil to delete
+		~#
+		method : public : GetDiff() ~ String {
+			return @diff;
+		}
+
+		#~
+		The answer for a change that was made, to hand to AiConversation->AddItem
+		@param message what to tell the model, or Nil
+		@return the apply_patch_call_output item
+		~#
+		method : public : Applied(message : String) ~ JsonElement {
+			return Item("completed", message);
+		}
+
+		#~
+		The answer for a change that was not made, refused or failed, to hand to AiConversation->AddItem
+		@param message why, which the model reads
+		@return the apply_patch_call_output item
+		~#
+		method : public : Failed(message : String) ~ JsonElement {
+			return Item("failed", message);
+		}
+
+		method : private : Item(status : String, message : String) ~ JsonElement {
+			item := AiJs->Object();
+			item->Insert("type", "apply_patch_call_output");
+			item->Insert("call_id", @call_id);
+			item->Insert("status", status);
+			if(message <> Nil) {
+				if(message->Size() > 0) {
+					item->Insert("output", message);
+				};
+			};
+			return item;
+		}
+	}
+
+	# the items of a Responses reply that wait for the program's answer
+	class : private : AiAsked {
+		function : Items(reply : AiReply, type : String, answer : String) ~ Vector<JsonElement> {
+			items := Vector->New()<JsonElement>;
+			if(reply = Nil) {
+				return items;
+			};
+			# only a reply that worked and stopped for its calls, or to wait, hands anything out
+			stop := reply->GetStopReason();
+			if(<>reply->IsOk() | <>(AiJs->Same(stop, "tool_calls") | AiJs->Same(stop, "other"))) {
+				return items;
+			};
+			raw := reply->GetRaw();
+			status := AiJs->Child(raw, "status");
+			if(status <> Nil) {
+				if(<>AiJs->Same(AiJs->Text(status), "completed")) {
+					return items;
+				};
+			};
+			output := AiJs->Child(raw, "output");
+			if(<>AiJs->IsArray(output)) {
+				return items;
+			};
+
+			answered := Vector->New()<String>;
+			each(i : output->Size()) {
+				item := output->Get(i);
+				if(AiJs->Same(AiJs->Text(item, "type"), answer)) {
+					AiJs->Hold(answered, AiJs->Text(item, "call_id"));
+				};
+			};
+			each(i : output->Size()) {
+				item := output->Get(i);
+				if(<>AiJs->Same(AiJs->Text(item, "type"), type) | <>AiJs->IsName(AiJs->Child(item, "call_id"))) {
+					continue;
+				};
+				if(AiJs->Same(AiJs->Text(item, "status"), "incomplete")) {
+					continue;
+				};
+				# Hold says no for an id that is there: this one has its answer already, or was listed before
+				if(AiJs->Hold(answered, AiJs->Text(item, "call_id"))) {
+					items->AddBack(item);
+				};
+			};
+			return items;
+		}
+
+		# a whole number of 0 or more, 0 when the member is absent or null, -1 for anything else
+		function : Count(json : JsonElement, name : String) ~ Int {
+			member := AiJs->Child(json, name);
+			if(member = Nil) {
+				return 0;
+			};
+			if(member->IsNull()) {
+				return 0;
+			};
+			if(member->GetType() <> JsonElement->JsonType->NUMBER) {
+				return -1;
+			};
+			written := member->ToString();
+			if(<>written->IsInt()) {
+				return -1;
+			};
+			number := written->ToInt();
+			return number < 0 ? -1 : number;
 		}
 	}
 
@@ -6158,7 +6634,7 @@ chat->Send("When?")->GetText()->PrintLine();
 		~#
 		method : public : Send() ~ AiReply {
 			Settle();
-			refusal := Refusal(@answers);
+			refusal := Refusal(@answers | AnsweredByItem());
 			if(refusal <> Nil) {
 				return refusal;
 			};
@@ -6208,7 +6684,7 @@ chat->Send("When?")->GetText()->PrintLine();
 		~#
 		method : public : Stream() ~ AiStream {
 			Settle();
-			refusal := Refusal(@answers);
+			refusal := Refusal(@answers | AnsweredByItem());
 			if(refusal <> Nil) {
 				return Refused(refusal);
 			};
@@ -6280,6 +6756,15 @@ chat->Send("When?")->GetText()->PrintLine();
 			return false;
 		}
 
+		# whether the program added an item of its own (AiConversation->AddItem) since the model last spoke
+		method : private : AnsweredByItem() ~ Bool {
+			entries := @conversation->GetEntries();
+			if(entries->Size() = 0) {
+				return false;
+			};
+			return entries->Get(entries->Size() - 1)->GetRole()->Equals("item");
+		}
+
 		# why nothing can be sent now, or Nil
 		method : private : Refusal(something : Bool) ~ AiReply {
 			if(@model = Nil) {
@@ -6337,9 +6822,20 @@ request->AddText("The sky is blue.", "Weather");
 request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDimensions(256);
 made := embedder->Embed(request);
 ```
+
+Each input gets a vector of its own. AddCombined gives one vector to several parts together, such as an image
+with its caption:
+
+```
+parts := Vector->New()<AiPart>;
+parts->AddBack(AiPart->Text("A red bicycle against a wall"));
+parts->AddBack(AiPart->Image("image/jpeg", data));
+made := embedder->Embed(AiEmbedRequest->New()->AddCombined(parts));
+```
 	~#
 	class AiEmbedRequest {
 		@inputs : Vector<AiPart>;
+		@combined : Vector<AiPart>;  # the inputs of @inputs that AddCombined made, each holding its parts
 		@dimensions : Int;
 		@has_dimensions : Bool;
 		@task : AiEmbedRequest->Task;
@@ -6352,7 +6848,13 @@ made := embedder->Embed(request);
 		enum Task {
 			NONE,
 			DOCUMENT,
-			QUERY
+			QUERY,
+			SEMANTIC_SIMILARITY,
+			CLASSIFICATION,
+			CLUSTERING,
+			QUESTION_ANSWERING,
+			FACT_VERIFICATION,
+			CODE_QUERY
 		}
 
 		#~
@@ -6395,6 +6897,66 @@ made := embedder->Embed(request);
 		}
 
 		#~
+		Adds several parts that get one vector together, such as an image with its caption. It needs a model
+		that supports "combined_input" (GeminiEmbedder with gemini-embedding-2). In GetInputs() it is one
+		input, an empty text whose GetParts() are the parts given: see IsCombined
+		@param parts text, image, audio, document and file parts, at least one
+		@return self for chaining
+		~#
+		method : public : AddCombined(parts : Vector<AiPart>) ~ AiEmbedRequest {
+			holder := AiPart->Text("");
+			if(parts <> Nil) {
+				each(i : parts) {
+					holder->AddPart(parts->Get(i));
+				};
+			};
+			if(@combined = Nil) {
+				@combined := Vector->New()<AiPart>;
+			};
+			@combined->AddBack(holder);
+			@inputs->AddBack(holder);
+			return @self;
+		}
+
+		#~
+		Says whether an input was added with AddCombined
+		@param index which input, from 0
+		@return true when it was: its GetParts() are what is embedded together
+		~#
+		method : public : IsCombined(index : Int) ~ Bool {
+			if(@combined = Nil | index < 0 | index >= @inputs->Size()) {
+				return false;
+			};
+			input := @inputs->Get(index);
+			each(i : @combined) {
+				if(@combined->Get(i) = input) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		#~
+		@hidden
+		~#
+		# every part of every input in order, the parts of a combined input in its place
+		method : public : Flattened() ~ Vector<AiPart> {
+			flat := Vector->New()<AiPart>;
+			each(i : @inputs) {
+				if(IsCombined(i)) {
+					parts := @inputs->Get(i)->GetParts();
+					each(j : parts) {
+						flat->AddBack(parts->Get(j));
+					};
+				}
+				else {
+					flat->AddBack(@inputs->Get(i));
+				};
+			};
+			return flat;
+		}
+
+		#~
 		Asks for shorter vectors, which needs a model that supports "dimensions"
 		@param dimensions the length, 1 or more
 		@return self for chaining
@@ -6406,8 +6968,12 @@ made := embedder->Embed(request);
 		}
 
 		#~
-		Says whether the inputs are documents to be found or queries, which needs a model that supports "task"
-		@param task DOCUMENT, QUERY, or NONE to leave it unsaid
+		Says what the vectors are for, which needs a model that supports "task". The tasks other than DOCUMENT and
+		QUERY need a model that supports "task_types" as well (GeminiEmbedder)
+		@param task DOCUMENT (to be found by a search), QUERY (a search), SEMANTIC_SIMILARITY (how alike two texts
+		are), CLASSIFICATION, CLUSTERING, QUESTION_ANSWERING (a question, matched against DOCUMENT vectors),
+		FACT_VERIFICATION (a claim, matched against DOCUMENT vectors of evidence), CODE_QUERY (words that look for
+		code, which is embedded as DOCUMENT), or NONE to leave it unsaid
 		@return self for chaining
 		~#
 		method : public : SetTask(task : AiEmbedRequest->Task) ~ AiEmbedRequest {
@@ -6451,6 +7017,48 @@ made := embedder->Embed(request);
 		}
 
 		#~
+		Gets the task's name
+		@return none, document, query, semantic_similarity, classification, clustering, question_answering,
+		fact_verification or code_query
+		~#
+		method : public : GetTaskName() ~ String {
+			select(@task) {
+				label AiEmbedRequest->Task->DOCUMENT {
+					return "document";
+				}
+
+				label AiEmbedRequest->Task->QUERY {
+					return "query";
+				}
+
+				label AiEmbedRequest->Task->SEMANTIC_SIMILARITY {
+					return "semantic_similarity";
+				}
+
+				label AiEmbedRequest->Task->CLASSIFICATION {
+					return "classification";
+				}
+
+				label AiEmbedRequest->Task->CLUSTERING {
+					return "clustering";
+				}
+
+				label AiEmbedRequest->Task->QUESTION_ANSWERING {
+					return "question_answering";
+				}
+
+				label AiEmbedRequest->Task->FACT_VERIFICATION {
+					return "fact_verification";
+				}
+
+				label AiEmbedRequest->Task->CODE_QUERY {
+					return "code_query";
+				}
+			};
+			return "none";
+		}
+
+		#~
 		Says whether SetTruncate was called
 		@return true when it was
 		~#
@@ -6480,6 +7088,13 @@ made := embedder->Embed(request);
 				if(input = Nil) {
 					return "input {$number} is Nil";
 				};
+				if(IsCombined(i)) {
+					problem := CombinedProblem(input, number);
+					if(problem <> Nil) {
+						return problem;
+					};
+					continue;
+				};
 				if(<>input->IsContent()) {
 					kind := input->GetKindName();
 					return "input {$number} is a {$kind} part, which can't be embedded";
@@ -6500,6 +7115,35 @@ made := embedder->Embed(request);
 			return Nil;
 		}
 
+		# what is wrong with the parts of a combined input, or Nil
+		method : private : CombinedProblem(input : AiPart, number : Int) ~ String {
+			parts := input->GetParts();
+			if(parts->Size() = 0) {
+				return "input {$number} has no parts to embed together";
+			};
+			each(i : parts) {
+				part := parts->Get(i);
+				place := i + 1;
+				if(part = Nil) {
+					return "input {$number} holds a part that is Nil";
+				};
+				if(<>part->IsContent()) {
+					kind := part->GetKindName();
+					return "input {$number}, part {$place} is a {$kind} part, which can't be embedded";
+				};
+				problem := part->Problem();
+				if(problem <> Nil) {
+					return "input {$number}, part {$place}: {$problem}";
+				};
+				if(part->GetKind() = AiPart->Kind->TEXT) {
+					if(part->GetText()->Size() = 0) {
+						return "input {$number}, part {$place} is an empty text";
+					};
+				};
+			};
+			return Nil;
+		}
+
 		#~
 		@hidden
 		~#
@@ -6511,12 +7155,16 @@ made := embedder->Embed(request);
 			};
 			if(@task <> AiEmbedRequest->Task->NONE) {
 				features->AddBack("task");
+				if(@task <> AiEmbedRequest->Task->DOCUMENT & @task <> AiEmbedRequest->Task->QUERY) {
+					features->AddBack("task_types");
+				};
 			};
 			titled := false;
 			media := false;
-			each(i : @inputs) {
-				titled := titled | @inputs->Get(i)->GetTitle() <> Nil;
-				media := media | @inputs->Get(i)->GetKind() <> AiPart->Kind->TEXT;
+			flat := Flattened();
+			each(i : flat) {
+				titled := titled | flat->Get(i)->GetTitle() <> Nil;
+				media := media | flat->Get(i)->GetKind() <> AiPart->Kind->TEXT;
 			};
 			if(titled) {
 				features->AddBack("title");
@@ -6526,6 +7174,9 @@ made := embedder->Embed(request);
 			};
 			if(media) {
 				features->AddBack("media_input");
+			};
+			if(@combined <> Nil) {
+				features->AddBack("combined_input");
 			};
 			return features;
 		}
@@ -6795,8 +7446,8 @@ class Lengths from AiEmbedder {
 		method : virtual : Exchange(request : AiEmbedRequest) ~ AiEmbeddings;
 
 		#~
-		Says whether the model takes a thing that only some do: dimensions, task, title, truncate or
-		media_input. A call that asks for one it does not take fails with kind UNSUPPORTED. What a model
+		Says whether the model takes a thing that only some do: dimensions, task, task_types (a task other than
+		DOCUMENT and QUERY), title, truncate, media_input or combined_input. A call that asks for one it does not take fails with kind UNSUPPORTED. What a model
 		takes is what its constructor named: none of them unless it did.
 		@param field the name
 		@return true when the model takes it
@@ -6902,17 +7553,16 @@ class Lengths from AiEmbedder {
 			shown := AiEmbedRequest->New();
 			inputs := request->GetInputs();
 			each(i : inputs) {
-				input := inputs->Get(i);
-				path := input->GetText();
-				data : Byte[];
-				if(input->GetKind() = AiPart->Kind->TEXT & System.IO.Filesystem.File->Exists(path)) {
-					data := System.IO.Filesystem.FileReader->ReadBinaryFile(path);
-				};
-				if(data = Nil) {
-					shown->AddInput(input);
+				if(request->IsCombined(i)) {
+					parts := inputs->Get(i)->GetParts();
+					held := Vector->New()<AiPart>;
+					each(j : parts) {
+						held->AddBack(AsCompared(parts->Get(j)));
+					};
+					shown->AddCombined(held);
 				}
 				else {
-					shown->AddInput(AiPart->Image("image/*", data));
+					shown->AddInput(AsCompared(inputs->Get(i)));
 				};
 			};
 			if(request->HasDimensions()) {
@@ -6923,6 +7573,18 @@ class Lengths from AiEmbedder {
 				shown->SetTruncate(request->IsTruncate());
 			};
 			return shown;
+		}
+
+		# a part that names a file as what the file holds, else the part itself
+		method : private : AsCompared(input : AiPart) ~ AiPart {
+			path := input->GetText();
+			data : Byte[];
+			if(input->GetKind() = AiPart->Kind->TEXT & path <> Nil) {
+				if(System.IO.Filesystem.File->Exists(path)) {
+					data := System.IO.Filesystem.FileReader->ReadBinaryFile(path);
+				};
+			};
+			return data = Nil ? input : AiPart->Image("image/*", data);
 		}
 
 		#~
@@ -7037,8 +7699,8 @@ class Lengths from AiEmbedder {
 
 		# whether two readings of a request's files found the same content
 		method : private : SameInputs(one : AiEmbedRequest, again : AiEmbedRequest) ~ Bool {
-			first := one->GetInputs();
-			second := again->GetInputs();
+			first := one->Flattened();
+			second := again->Flattened();
 			if(first->Size() <> second->Size()) {
 				return false;
 			};
@@ -12804,6 +13466,10 @@ reply := stream->GetReply();
 			hosted := request->GetHostedTools();
 			each(i : hosted) {
 				tool := hosted->Get(i);
+				# no form here: Generate refuses the request (Unsendable)
+				if(tool->IsResponsesOnly()) {
+					continue;
+				};
 				json := AiJs->Object();
 				select(tool->GetKind()) {
 					label AiHostedTool->Kind->WEB_SEARCH {
@@ -13112,7 +13778,7 @@ reply := stream->GetReply();
 			each(i : hosted) {
 				tool := hosted->Get(i);
 				kind := tool->GetKind();
-				if(kind = AiHostedTool->Kind->FILE_SEARCH | kind = AiHostedTool->Kind->MAPS) {
+				if(kind = AiHostedTool->Kind->FILE_SEARCH | kind = AiHostedTool->Kind->MAPS | tool->IsResponsesOnly()) {
 					name := tool->GetKindName();
 					return "the hosted tool {$name}";
 				};
@@ -16513,10 +17179,13 @@ while(stream->HasNext()) {
 	back that way.
 
 	The tools OpenAI runs (AiHostedTool) are web search, code execution, file search, computer use (which takes
-	no screen size: the model reads it from the screenshots) and MCP servers, which it calls without approval
-	unless the tool is Set("require_approval", ...). Their calls are HOSTED_CALL parts. A call the program has to
-	answer itself (computer use, shell, an MCP approval) is one too, with the stop reason "other": answer it with
-	AiConversation->AddItem. Other tools of OpenAI's are added as they are with AiOptions->Set("tools", array).
+	no screen size: the model reads it from the screenshots), image generation and MCP servers, which it calls
+	without approval unless the tool is Set("require_approval", ...). Their calls are HOSTED_CALL parts, and an
+	image that was made is an image part after its call. A call the program has to answer itself (computer use,
+	a shell command, a file patch, an MCP approval) is one too, with the stop reason "other": answer it with
+	AiConversation->AddItem. AiShellCall->Pending and AiPatchCall->Pending read the shell and patch calls and make
+	their answers; nothing is run or changed unless the program does it. Other tools of OpenAI's are added as they
+	are with AiOptions->Set("tools", array).
 
 	The options it does not have (top_k, seed, stop, penalties, candidate_count, thinking_budget) fail the call
 	with kind UNSUPPORTED and nothing is sent; thinking asks for reasoning summaries, and false turns reasoning
@@ -16844,6 +17513,22 @@ reply->GetText()->PrintLine();
 					json->Insert("type", "computer");
 				}
 
+				label AiHostedTool->Kind->IMAGE_GENERATION {
+					json->Insert("type", "image_generation");
+				}
+
+				# the program runs the commands, so the environment asked for is its own machine
+				label AiHostedTool->Kind->SHELL {
+					environment := AiJs->Object();
+					environment->Insert("type", "local");
+					json->Insert("type", "shell");
+					json->Insert("environment", environment);
+				}
+
+				label AiHostedTool->Kind->APPLY_PATCH {
+					json->Insert("type", "apply_patch");
+				}
+
 				label AiHostedTool->Kind->MCP_SERVER {
 					json->Insert("type", "mcp");
 					json->Insert("server_label", tool->GetLabel());
@@ -16891,6 +17576,19 @@ reply->GetText()->PrintLine();
 				};
 			};
 
+			# the shell and patch calls the program answered with items of its own
+			answered := Vector->New()<String>;
+			each(i : entries) {
+				entry := entries->Get(i);
+				if(entry->GetRole()->Equals("item")) {
+					item := entry->GetRaw();
+					if(AiJs->Same(AiJs->Text(item, "type"), "shell_call_output") |
+							AiJs->Same(AiJs->Text(item, "type"), "apply_patch_call_output")) {
+						AiJs->Hold(answered, AiJs->Text(item, "call_id"));
+					};
+				};
+			};
+
 			# the custom calls made so far, whose results go back as custom results
 			texts := Vector->New()<String>;
 			called := Vector->New()<String>;
@@ -16919,7 +17617,7 @@ reply->GetText()->PrintLine();
 					input->Add(message);
 				}
 				else if(role->Equals("assistant")) {
-					Assistant(entry, input);
+					Assistant(entry, input, answered);
 				}
 				else if(role->Equals("item")) {
 					input->Add(entry->GetRaw());
@@ -16938,11 +17636,12 @@ reply->GetText()->PrintLine();
 		}
 
 		# a turn of the model's: the items the API gave, else its text and calls
-		method : private : Assistant(entry : AiMessage, input : JsonElement) ~ Nil {
+		method : private : Assistant(entry : AiMessage, input : JsonElement, answered : Vector<String>) ~ Nil {
 			calls := entry->GetToolCalls();
 			if(AiJs->Same(entry->GetProvider(), GetName())) {
 				output := AiJs->Child(entry->GetRaw(), "output");
 				if(AiJs->IsArray(output) & output->Size() > 0) {
+					cut := AiJs->Same(OpenAIRecords->TextMember(entry->GetRaw(), "status"), "incomplete");
 					each(i : output->Size()) {
 						item := output->Get(i);
 						type := OpenAIRecords->TextMember(item, "type");
@@ -16950,6 +17649,12 @@ reply->GetText()->PrintLine();
 						if(AiJs->Same(type, "function_call") | AiJs->Same(type, "custom_tool_call")) {
 							id := OpenAIRecords->TextMember(item, "call_id");
 							if(<>OpenAIRecords->HasCall(calls, id) & <>OpenAIRecords->IsAnswered(output, id)) {
+								continue;
+							};
+						};
+						if(cut & (AiJs->Same(type, "shell_call") | AiJs->Same(type, "apply_patch_call"))) {
+							id := OpenAIRecords->TextMember(item, "call_id");
+							if(<>Holds(answered, id) & <>OpenAIRecords->IsAnswered(output, id)) {
 								continue;
 							};
 						};
@@ -17375,13 +18080,21 @@ reply->GetText()->PrintLine();
 					parts->AddBack(AiPart->HostedCall(AiToolCall->New(id, name, item)));
 					if(type->Equals("image_generation_call")) {
 						drawn := OpenAIRecords->TextMember(item, "result");
-						if(drawn <> Nil & drawn->Size() > 0) {
+						if(AiJs->Same(OpenAIRecords->TextMember(item, "status"), "failed")) {
+							# no image to show, and nothing a program would otherwise be told of
+							why := OpenAIRecords->TextMember(AiJs->Child(item, "error"), "message");
+							parts->AddBack(AiPart->ToolResult(id, name, why ?? "the image generation failed", true));
+						}
+						else if(drawn <> Nil & drawn->Size() > 0) {
 							data := OpenAIRecords->Bytes(drawn);
 							if(data = Nil) {
 								return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held an image that is not base64");
 							};
 							format := OpenAIRecords->TextMember(item, "output_format");
 							format := format ?? "png";
+							if(format->Equals("svg")) {
+								format := "svg+xml";
+							};
 							parts->AddBack(AiPart->Image("image/{$format}", data));
 						};
 					}
@@ -22834,6 +23547,10 @@ reply := stream->GetReply();
 			hosted := request->GetHostedTools();
 			each(i : hosted) {
 				tool := hosted->Get(i);
+				# no form here: Generate refuses the request (Unsendable)
+				if(tool->IsResponsesOnly()) {
+					continue;
+				};
 				form := AiJs->Object();
 				name := "googleSearch";
 				select(tool->GetKind()) {
@@ -23228,6 +23945,13 @@ reply := stream->GetReply();
 
 		# what the request holds that the API has no form for, or Nil
 		method : private : Unsendable(request : AiRequest) ~ String {
+			hosted := request->GetHostedTools();
+			each(i : hosted) {
+				if(hosted->Get(i)->IsResponsesOnly()) {
+					name := hosted->Get(i)->GetKindName();
+					return "the hosted tool {$name}";
+				};
+			};
 			entries := request->GetConversation()->GetEntries();
 			each(i : entries) {
 				entry := entries->Get(i);
@@ -24102,6 +24826,10 @@ model->Generate(request)->GetText()->PrintLine();
 			hosted := request->GetHostedTools();
 			each(i : hosted) {
 				tool := hosted->Get(i);
+				# no form here: Generate refuses the request
+				if(tool->IsResponsesOnly()) {
+					continue;
+				};
 				json := AiJs->Object();
 				type := "google_search";
 				select(tool->GetKind()) {
@@ -24680,6 +25408,15 @@ model->Generate(request)->GetText()->PrintLine();
 		@return the reply; a failure when there is no key, the request failed or the answer could not be read
 		~#
 		method : Exchange(request : AiRequest) ~ AiReply {
+			hosted := request->GetHostedTools();
+			each(i : hosted) {
+				if(hosted->Get(i)->IsResponsesOnly()) {
+					name := hosted->Get(i)->GetKindName();
+					who := GetName();
+					return AiReply->Failed(AiStatus->Kind->UNSUPPORTED, "the {$who} model does not support the hosted tool {$name}: nothing was sent");
+				};
+			};
+
 			endpoint := Target()->Snapshot();
 			key := AiKeys->Find(endpoint, @key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com", "x-goog-api-key");
 			if(key = Nil & <>endpoint->IsPlain() & <>AiKeys->Authenticated(endpoint, "generativelanguage.googleapis.com")) {
@@ -29982,10 +30719,15 @@ made := embedder->Embed(["red apples"]);
 
 	#~
 	The Gemini embeddings API (batchEmbedContents). It takes texts, images, audio and documents given as
-	their bytes, a file already uploaded (AiPart->FileRef), "dimensions", "task" and, for a document, "title":
-	a title goes with the DOCUMENT task only. gemini-embedding-2 has no task field, so for it the task and
-	title are written into the text in Google's form, and an input that is not a text takes neither. An image
-	given as an address is not taken. There is no "truncate". The key is found as GeminiModel finds it.
+	their bytes, a file already uploaded (AiPart->FileRef), "dimensions", "task" of every kind and, for a
+	document, "title": a title goes with the DOCUMENT task only. gemini-embedding-2 has no task field, so for it
+	the task and title are written into the text in Google's form, and an input that is not a text takes
+	neither. An image given as an address is not taken. There is no "truncate". The key is found as GeminiModel
+	finds it.
+
+	gemini-embedding-2 also gives one vector to several parts together (AiEmbedRequest->AddCombined), such as an
+	image with its caption. With a task, or a title, such an input must hold texts only: the task is written into
+	the first of them, and the title goes on that first part.
 
 ```
 embedder := GeminiEmbedder->New("gemini-embedding-2", Nil);
@@ -30004,7 +30746,7 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 		@param key API key, or Nil to look for one
 		~#
 		New(model : String, key : String) {
-			Parent(["dimensions", "task", "title", "media_input"]);
+			Parent(["dimensions", "task", "task_types", "title", "media_input", "combined_input"]);
 			@model := model;
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
@@ -30043,6 +30785,13 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 				input := inputs->Get(i);
 				number := i + 1;
 				kind := input->GetKindName();
+				if(request->IsCombined(i)) {
+					refused := RefusedCombined(input->GetParts(), task, number);
+					if(refused <> Nil) {
+						return refused;
+					};
+					continue;
+				};
 				if(input->GetUrl() <> Nil) {
 					return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "input {$number} is a {$kind} given as an address, which Gemini embeddings do not take: give its bytes");
 				};
@@ -30052,6 +30801,36 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 				if(in_text & input->GetKind() <> AiPart->Kind->TEXT & (task <> AiEmbedRequest->Task->NONE | input->GetTitle() <> Nil)) {
 					return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "gemini-embedding-2 reads the task and the title from the text, and input {$number} is a {$kind}");
 				};
+			};
+			return Nil;
+		}
+
+		# why the parts of a combined input can't be sent, or Nil
+		method : private : RefusedCombined(parts : Vector<AiPart>, task : AiEmbedRequest->Task, number : Int) ~ AiEmbeddings {
+			# gemini-embedding-001 takes one text: what it would make of several parts is not documented
+			if(<>InText()) {
+				return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "input {$number} combines several parts, which only gemini-embedding-2 embeds as one vector");
+			};
+			media := false;
+			titled := false;
+			each(i : parts) {
+				part := parts->Get(i);
+				if(part->GetUrl() <> Nil) {
+					return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "input {$number} holds media given as an address, which Gemini embeddings do not take: give its bytes");
+				};
+				if(part->GetTitle() <> Nil) {
+					if(i > 0) {
+						return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "input {$number} has a title on a later part: the title of a combined input goes on its first part");
+					};
+					if(task <> AiEmbedRequest->Task->DOCUMENT) {
+						return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "input {$number} has a title, which goes with the DOCUMENT task only");
+					};
+					titled := true;
+				};
+				media := media | part->GetKind() <> AiPart->Kind->TEXT;
+			};
+			if(media & (task <> AiEmbedRequest->Task->NONE | titled)) {
+				return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "gemini-embedding-2 reads the task and the title from the text, and input {$number} holds media");
 			};
 			return Nil;
 		}
@@ -30067,11 +30846,71 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 			if(<>InText() | task = AiEmbedRequest->Task->NONE) {
 				return text;
 			};
-			if(task = AiEmbedRequest->Task->QUERY) {
-				return "task: search result | query: {$text}";
+			if(task = AiEmbedRequest->Task->DOCUMENT) {
+				heading := input->GetTitle() ?? "none";
+				return "title: {$heading} | text: {$text}";
 			};
-			heading := input->GetTitle() ?? "none";
-			return "title: {$heading} | text: {$text}";
+			purpose := "search result";
+			select(task) {
+				label AiEmbedRequest->Task->SEMANTIC_SIMILARITY {
+					purpose := "sentence similarity";
+				}
+
+				label AiEmbedRequest->Task->CLASSIFICATION {
+					purpose := "classification";
+				}
+
+				label AiEmbedRequest->Task->CLUSTERING {
+					purpose := "clustering";
+				}
+
+				label AiEmbedRequest->Task->QUESTION_ANSWERING {
+					purpose := "question answering";
+				}
+
+				label AiEmbedRequest->Task->FACT_VERIFICATION {
+					purpose := "fact checking";
+				}
+
+				label AiEmbedRequest->Task->CODE_QUERY {
+					purpose := "code retrieval";
+				}
+			};
+			return "task: {$purpose} | query: {$text}";
+		}
+
+		# the task's name in the taskType field, for the models that have it
+		method : private : TaskType(task : AiEmbedRequest->Task) ~ String {
+			select(task) {
+				label AiEmbedRequest->Task->QUERY {
+					return "RETRIEVAL_QUERY";
+				}
+
+				label AiEmbedRequest->Task->SEMANTIC_SIMILARITY {
+					return "SEMANTIC_SIMILARITY";
+				}
+
+				label AiEmbedRequest->Task->CLASSIFICATION {
+					return "CLASSIFICATION";
+				}
+
+				label AiEmbedRequest->Task->CLUSTERING {
+					return "CLUSTERING";
+				}
+
+				label AiEmbedRequest->Task->QUESTION_ANSWERING {
+					return "QUESTION_ANSWERING";
+				}
+
+				label AiEmbedRequest->Task->FACT_VERIFICATION {
+					return "FACT_VERIFICATION";
+				}
+
+				label AiEmbedRequest->Task->CODE_QUERY {
+					return "CODE_RETRIEVAL_QUERY";
+				}
+			};
+			return "RETRIEVAL_DOCUMENT";
 		}
 
 		method : private : Part(input : AiPart, task : AiEmbedRequest->Task) ~ JsonElement {
@@ -30110,7 +30949,16 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 			each(i : inputs) {
 				input := inputs->Get(i);
 				parts := AiJs->Array();
-				parts->Add(Part(input, task));
+				if(request->IsCombined(i)) {
+					held := input->GetParts();
+					each(j : held) {
+						# the task is written once, into the first text
+						parts->Add(Part(held->Get(j), j = 0 ? task : AiEmbedRequest->Task->NONE));
+					};
+				}
+				else {
+					parts->Add(Part(input, task));
+				};
 				content := AiJs->Object();
 				content->Insert("parts", parts);
 				one := AiJs->Object();
@@ -30120,7 +30968,7 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 				config := AiJs->Object();
 				if(<>InText()) {
 					if(task <> AiEmbedRequest->Task->NONE) {
-						config->Insert("taskType", task = AiEmbedRequest->Task->QUERY ? "RETRIEVAL_QUERY" : "RETRIEVAL_DOCUMENT");
+						config->Insert("taskType", TaskType(task));
 					};
 					if(input->GetTitle() <> Nil) {
 						config->Insert("title", input->GetTitle());
@@ -35309,7 +36157,7 @@ if(log->GetMismatch() <> Nil) {
 				json->Insert("dimensions", request->GetDimensions());
 			};
 			if(request->GetTask() <> AiEmbedRequest->Task->NONE) {
-				json->Insert("task", request->GetTask() = AiEmbedRequest->Task->QUERY ? "query" : "document");
+				json->Insert("task", request->GetTaskName());
 			};
 			if(request->HasTruncate()) {
 				json->Insert("truncate", request->IsTruncate());
